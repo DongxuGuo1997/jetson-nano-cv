@@ -1,0 +1,32 @@
+# Office person counter configuration
+
+# Video source:
+#   0, 1, ...          -> camera index (the Logitech USB cam is usually 0)
+#   path/to/video.mp4  -> video file (handy for testing without the camera)
+source: 0
+width: 1280
+height: 720
+fps: 30
+
+# Detection
+model: yolov8n.pt   # swap for yolov8n.engine after TensorRT export on the Jetson
+imgsz: 640
+conf: 0.35
+
+# Mode:
+#   count    -> count people visible in the frame right now
+#   entrance -> track people crossing a line (occupancy = entered - exited)
+mode: entrance
+
+# Counting line for entrance mode, [[x1, y1], [x2, y2]] in normalized 0..1
+# coordinates. Default is a vertical line across the middle of the frame;
+# move it to lie across your doorway.
+line: [[0.5, 0.05], [0.5, 0.95]]
+
+# If "in" and "out" come out reversed for your camera angle, flip this.
+swap_direction: false
+
+# Output
+headless: false     # true on the Jetson when no monitor is attached
+web: true           # serve live stream + stats at http://<jetson-ip>:<web_port>
+web_port: 8080

@@ -1,0 +1,8 @@
+# On the Jetson Orin Nano, install PyTorch from NVIDIA's wheel index first
+# (see README) so ultralytics picks up the CUDA-enabled build.
+ultralytics>=8.2
+lap>=0.5.12         # ByteTrack dependency; preinstall so it can't auto-update mid-run
+opencv-python>=4.8
+numpy
+pyyaml
+flask>=3.0

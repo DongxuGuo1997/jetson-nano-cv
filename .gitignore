@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# model weights & exports (auto-downloaded / generated)
+*.pt
+*.engine
+*.onnx
+runs/
+
+# local test footage
+videos/
+*.mp4
+*.avi
