@@ -25,8 +25,9 @@ JPEG_QUALITY = 78
 
 class Dashboard:
     def __init__(self, port=8080, runtime=None, telemetry=None, info=None, events=(),
-                 password=None):
+                 password=None, vlm=None):
         self.port = port
+        self._vlm = vlm
         self._password = str(password) if password else None
         self._runtime = runtime
         self._telemetry = telemetry
@@ -96,6 +97,7 @@ class Dashboard:
                 "settings": settings,
                 "telemetry": telemetry,
                 "info": self._info,
+                "vlm": self._vlm.state() if self._vlm else None,
             }
 
     def start(self):
@@ -162,6 +164,24 @@ class Dashboard:
                 return as_json({"error": "reset is unavailable"}, 409)
             self._runtime.request_reset()
             return as_json({"ok": True})
+
+        @app.route("/api/vlm", methods=["POST"])
+        def vlm_switch():
+            if self._vlm is None:
+                return as_json({"error": "no vision-language model is configured"}, 409)
+            if (request.get_json(silent=True) or {}).get("on"):
+                self._vlm.start()
+            else:
+                self._vlm.stop()
+            return as_json(self._vlm.state())
+
+        @app.route("/api/ask", methods=["POST"])
+        def ask():
+            if self._vlm is None:
+                return as_json({"error": "no vision-language model is configured"}, 409)
+            question = (request.get_json(silent=True) or {}).get("question")
+            result = self._vlm.ask(question)      # blocks for a few seconds
+            return as_json(result, 200 if "answer" in result else 409)
 
         thread = threading.Thread(
             target=lambda: app.run(host="0.0.0.0", port=self.port,

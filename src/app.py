@@ -8,6 +8,7 @@ Press q or ESC in the video window to quit (Ctrl-C when headless).
 """
 
 import argparse
+import signal
 import time
 from datetime import date
 
@@ -22,6 +23,7 @@ try:
     from src.runtime import Runtime
     from src.store import EventStore
     from src.telemetry import Telemetry, device_name
+    from src.vlm import VLM
     from src.web import Dashboard
 except ImportError:  # run directly as `python src/app.py`
     from capture import open_source
@@ -30,6 +32,7 @@ except ImportError:  # run directly as `python src/app.py`
     from runtime import Runtime
     from store import EventStore
     from telemetry import Telemetry, device_name
+    from vlm import VLM
     from web import Dashboard
 
 WHITE = (240, 240, 240)
@@ -100,7 +103,12 @@ def draw_banner(frame, stats):
     cv2.putText(frame, banner, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.65, WHITE, 2)
 
 
+def _terminate(signum, frame):
+    raise KeyboardInterrupt   # run the normal shutdown path on `systemctl stop`
+
+
 def main():
+    signal.signal(signal.SIGTERM, _terminate)
     args = parse_args()
     cfg = load_config(args)
     headless = cfg.get("headless", False)
@@ -117,6 +125,7 @@ def main():
     overlay = Overlay()
     telemetry = Telemetry()
     telemetry.start()
+    vlm = VLM.from_config(cfg)
 
     dashboard = None
     if cfg.get("web", False):
@@ -126,7 +135,7 @@ def main():
             "pose": pose,
             "runtime": "TensorRT" if model_name.endswith(".engine") else "PyTorch",
             "tracker": cfg.get("tracker", "bytetrack.yaml").removesuffix(".yaml"),
-        }, events=store.recent(), password=cfg.get("web_password"))
+        }, events=store.recent(), password=cfg.get("web_password"), vlm=vlm)
         dashboard.start()
 
     fps, infer_ms, frames = 0.0, 0.0, 0
@@ -191,6 +200,8 @@ def main():
             stats.update({"in": counter.entered, "out": counter.exited,
                           "occupancy": counter.occupancy})
 
+            if vlm is not None and vlm.wants_frames:
+                vlm.set_frame(frame.copy())   # clean frame, before overlays
             t_draw = time.monotonic()
             overlay.update(people, w, h)
             overlay.render(frame, people, settings, counter if entrance else None,
@@ -224,6 +235,8 @@ def main():
     finally:
         cap.release()
         telemetry.stop()
+        if vlm is not None:
+            vlm.stop()
         store.close()
         cv2.destroyAllWindows()
         print(f"processed {frames} frames")

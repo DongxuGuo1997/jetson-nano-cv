@@ -80,6 +80,22 @@
   th, td { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--border); }
   th { font-weight: 600; color: var(--muted); }
 
+  #askcard .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  #askcard input { flex: 1; min-width: 180px; font: inherit; color: var(--text);
+                   background: var(--raised); border: 1px solid var(--border);
+                   border-radius: 8px; padding: 7px 10px; }
+  #askcard input:focus-visible { outline: 2px solid var(--s1); outline-offset: 1px; }
+  #askcard .chips { margin-top: 8px; }
+  #askcard .chips button { font-size: .85rem; padding: 4px 10px; border-radius: 99px; }
+  #vlm-toggle[aria-pressed="true"]::before { content: ""; }
+  #askstatus { color: var(--muted); }
+  #answer { margin-top: 12px; padding: 10px 12px; background: var(--raised);
+            border-radius: 8px; display: none; }
+  #answer .q { color: var(--muted); font-size: .9rem; }
+  #answer .a { font-size: 1.1rem; margin: 4px 0; }
+  #answer .meta { color: var(--muted); font-size: .82rem; }
+  button:disabled { opacity: .5; cursor: default; }
+
   #events { list-style: none; margin: 0; padding: 0; max-height: 210px; overflow-y: auto; }
   #events li { display: grid; grid-template-columns: 74px 58px 1fr auto; gap: 8px;
                padding: 5px 0; border-bottom: 1px solid var(--border);
@@ -115,6 +131,26 @@
         <button id="reset">Reset counts</button>
       </div>
       <div id="hint"></div>
+    </section>
+
+    <section class="card" id="askcard" style="display:none">
+      <h2>Ask the camera</h2>
+      <div class="row">
+        <button id="vlm-toggle">Turn on</button>
+        <span id="askstatus"></span>
+      </div>
+      <div id="askform" style="display:none">
+        <div class="row" style="margin-top:10px">
+          <input id="question" type="text" maxlength="300" placeholder="Ask about what the camera sees…" aria-label="Question about the camera view">
+          <button id="askbtn">Ask</button>
+        </div>
+        <div class="row chips">
+          <button data-q="Describe the scene in one sentence.">Describe the scene</button>
+          <button data-q="What is the person doing?">What is the person doing?</button>
+          <button data-q="What objects can you see?">What objects are there?</button>
+        </div>
+      </div>
+      <div id="answer"><div class="q"></div><div class="a"></div><div class="meta"></div></div>
     </section>
 
     <section class="card" id="edgecard">
@@ -305,13 +341,60 @@ function renderChart(s) {
   }
 }
 
+let asking = false;
+function showAnswer(r) {
+  const box = $('answer');
+  box.style.display = 'block';
+  box.querySelector('.q').textContent = r.question || '';
+  box.querySelector('.a').textContent = r.answer || r.error || '';
+  box.querySelector('.meta').textContent = r.answer
+    ? `Answered in ${r.seconds} s by a language model running on this board.` : '';
+}
+function renderVlm(s) {
+  const v = s.vlm;
+  $('askcard').style.display = v ? '' : 'none';
+  if (!v) return;
+  const on = v.status === 'loading' || v.status === 'ready';
+  $('vlm-toggle').textContent = on ? 'Turn off' : 'Turn on';
+  $('vlm-toggle').setAttribute('aria-pressed', on);
+  $('askform').style.display = v.status === 'ready' ? '' : 'none';
+  $('askbtn').disabled = asking;
+  $('askstatus').textContent = asking ? 'Looking at the current frame…' : ({
+    off: `Loads a vision-language model (${v.model}) onto this board. Takes about 30 seconds.`,
+    loading: 'Loading the model onto the GPU… about 30 seconds.',
+    ready: `Ready · ${v.model} · runs on this board, no cloud`,
+    error: `Could not start: ${v.error || 'unknown error'}`})[v.status];
+  if (v.last && !asking && $('answer').style.display !== 'block') showAnswer(v.last);
+}
+async function ask(question) {
+  question = (question || '').trim();
+  if (!question || asking) return;
+  asking = true;
+  $('question').value = question;
+  if (state) renderVlm(state);
+  try {
+    const res = await fetch(API + '/api/ask', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question})});
+    showAnswer({question, ...(await res.json())});
+  } catch (e) {
+    showAnswer({question, error: 'The request failed.'});
+  }
+  asking = false;
+  poll();
+}
+$('vlm-toggle').addEventListener('click', () =>
+  post('/api/vlm', {on: $('vlm-toggle').getAttribute('aria-pressed') !== 'true'}));
+$('askbtn').addEventListener('click', () => ask($('question').value));
+$('question').addEventListener('keydown', e => { if (e.key === 'Enter') ask($('question').value); });
+document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => ask(b.dataset.q)));
+
 async function poll() {
   try {
     const res = await fetch(API + '/api/state', {cache: 'no-store'});
     state = await res.json();
     $('status').classList.remove('off');
     if (wasOffline) { $('video').src = '/stream?' + Date.now(); wasOffline = false; }
-    renderTiles(state); renderControls(state); renderEvents(state); renderChart(state);
+    renderTiles(state); renderControls(state); renderEvents(state); renderChart(state); renderVlm(state);
   } catch (e) {
     wasOffline = true;
     $('status').classList.add('off');

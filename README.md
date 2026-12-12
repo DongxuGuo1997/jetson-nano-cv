@@ -76,6 +76,50 @@ the stream and change these settings. Set `web_password` in `config.yaml`
 to require one (any user name, that password). It is sent unencrypted over
 plain HTTP, so still keep the dashboard on a trusted network or VPN.
 
+## Ask the camera (optional vision-language model)
+
+With a `vlm:` block in `config.yaml`, the dashboard gets an "Ask the camera"
+card: type a question ("What is the person doing?") and a small
+vision-language model answers about the current frame in a few seconds,
+entirely on the device. The counter keeps running at full speed meanwhile.
+
+It uses [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`
+and a GGUF model. Setup on the Jetson (no sudo; the CUDA build takes about
+40 minutes on an Orin Nano):
+
+```bash
+mkdir -p ~/llm/models && cd ~/llm
+python3 -m venv venv && venv/bin/pip install cmake
+git clone --depth 1 https://github.com/ggml-org/llama.cpp && cd llama.cpp
+export PATH=$HOME/llm/venv/bin:/usr/local/cuda/bin:$PATH
+cmake -B build -DGGML_CUDA=ON -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+cmake --build build -j4 --target llama-server
+
+cd ~/llm/models   # Qwen3-VL 2B, Apache-2.0, about 1.6 GB in total
+base=https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct-GGUF/resolve/main
+curl -LO $base/Qwen3VL-2B-Instruct-Q4_K_M.gguf
+curl -LO $base/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf
+```
+
+Then uncomment the `vlm:` block in `config.yaml` and restart the counter.
+
+Things to know:
+
+- The model is loaded only when switched on in the dashboard (about 30 s)
+  and unloaded after `idle_minutes` without a question. It takes roughly
+  2.5-3 GB of the Orin Nano's 8 GB shared memory, leaving about 1 GB free
+  next to the pose model, and power rises from about 7 W to about 16 W
+  while it is answering.
+- The server is started with unified-memory allocation and without
+  auto-fit or prompt cache (`src/vlm.py`); without these llama.cpp is
+  known to fail with NvMap allocation errors on JetPack 7.
+- A 2B model describes scenes reasonably but makes mistakes. Treat its
+  answers as a demo of on-device language+vision, not as measurements;
+  the counts come from the detector.
+- The model sees the clean camera frame (even when privacy blur is on in
+  the dashboard), on the device only; frames are not stored.
+
 ## 2. Deploying on the Jetson Orin Nano
 
 Full walkthrough (flashing, environment, run-on-boot, troubleshooting):

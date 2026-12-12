@@ -1,0 +1,227 @@
+"""'Ask the camera': a small vision-language model answering questions about
+the current frame, running on the same device through llama.cpp.
+
+The counter owns a `llama-server` child process. It is started only when
+someone switches the feature on in the dashboard (the model takes ~3 GB of
+the Jetson's shared memory) and stopped again after a period without
+questions. Frames are sent to it over localhost and never stored.
+
+Settings used for llama-server follow NVIDIA's guidance for the Orin's
+shared CPU/GPU memory (unified-memory allocation, no auto-fit, no prompt
+cache); without them llama.cpp is known to fail with NvMap errors.
+"""
+
+import base64
+import json
+import os
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import cv2
+
+SYSTEM_PROMPT = (
+    "You are looking at one frame from a live camera. Answer the question "
+    "about what is visible, briefly and factually, in one or two sentences. "
+    "Describe activities and objects; never guess who a person is.")
+LOAD_TIMEOUT_S = 180
+LOW_MEMORY_MB = 450      # below this, restart the model instead of answering
+MAX_QUESTION_CHARS = 300
+
+
+def _available_mb():
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except OSError:
+        pass
+    return None
+
+
+def _child_setup():
+    """Runs in the child before exec: make it the first process the kernel
+    kills if memory runs out (rather than the counter).
+
+    Deliberately no PR_SET_PDEATHSIG: that fires when the *thread* that
+    started the child ends, which here is a short-lived loader thread. The
+    counter stops the child itself on exit, and systemd cleans up the rest.
+    """
+    try:
+        with open("/proc/self/oom_score_adj", "w") as f:
+            f.write("900")
+    except OSError:
+        pass
+
+
+class VLM:
+    def __init__(self, cfg):
+        expand = lambda p: os.path.expanduser(str(p))
+        self.server = expand(cfg["server"])
+        self.model = expand(cfg["model"])
+        self.mmproj = expand(cfg["mmproj"])
+        self.port = int(cfg.get("port", 8090))
+        self.ctx_size = int(cfg.get("ctx_size", 4096))
+        self.max_tokens = int(cfg.get("max_tokens", 120))
+        self.idle_s = float(cfg.get("idle_minutes", 10)) * 60
+        self.log_path = expand(cfg.get("log", "data/vlm.log"))
+        self.name = os.path.basename(self.model).removesuffix(".gguf")
+
+        self._lock = threading.Lock()          # guards the fields below
+        self._busy = threading.Lock()          # one question at a time
+        self._proc = None
+        self._status = "off"                   # off | loading | ready | error
+        self._error = None
+        self._frame = None
+        self._last_used = 0.0
+        self._last = None                      # last question/answer for the dashboard
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    @staticmethod
+    def from_config(cfg):
+        """A VLM if the config has a usable `vlm:` block, else None."""
+        block = cfg.get("vlm")
+        if not block or not block.get("enabled", True):
+            return None
+        for key in ("server", "model", "mmproj"):
+            path = os.path.expanduser(str(block.get(key, "")))
+            if not os.path.isfile(path):
+                print(f"[vlm] disabled: {key} not found at {path!r}")
+                return None
+        return VLM(block)
+
+    # --- lifecycle -------------------------------------------------------
+    @property
+    def wants_frames(self):
+        return self._status in ("loading", "ready")
+
+    def set_frame(self, frame):
+        self._frame = frame
+
+    def state(self):
+        with self._lock:
+            return {"status": self._status, "error": self._error,
+                    "model": self.name, "last": self._last}
+
+    def start(self):
+        with self._lock:
+            if self._status in ("loading", "ready"):
+                return
+            self._status, self._error = "loading", None
+            self._last_used = time.monotonic()
+        threading.Thread(target=self._launch, daemon=True).start()
+
+    def stop(self, status="off", error=None):
+        with self._lock:
+            proc, self._proc = self._proc, None
+            self._status, self._error = status, error
+            self._frame = None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+    def _launch(self):
+        os.makedirs(os.path.dirname(self.log_path) or ".", exist_ok=True)
+        env = dict(os.environ, GGML_CUDA_ENABLE_UNIFIED_MEMORY="1")
+        cmd = [self.server, "-m", self.model, "--mmproj", self.mmproj, "-ngl", "99",
+               "--ctx-size", str(self.ctx_size), "--fit", "off", "--cache-ram", "0",
+               "--parallel", "1", "--host", "127.0.0.1", "--port", str(self.port)]
+        try:
+            with open(self.log_path, "w") as log:
+                proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                        env=env, preexec_fn=_child_setup)
+        except OSError as e:
+            return self.stop("error", f"could not start the model server: {e}")
+        with self._lock:
+            self._proc = proc
+        deadline = time.monotonic() + LOAD_TIMEOUT_S
+        while time.monotonic() < deadline:
+            with self._lock:
+                if self._proc is not proc:      # switched off while loading
+                    return
+            if proc.poll() is not None:
+                return self.stop("error", "the model server exited while loading "
+                                          f"(see {self.log_path})")
+            if self._healthy():
+                with self._lock:
+                    if self._proc is proc:      # not stopped meanwhile
+                        self._status = "ready"
+                        self._last_used = time.monotonic()
+                return
+            time.sleep(1)
+        self.stop("error", "the model took too long to load")
+
+    def _healthy(self):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=2) as r:
+                return json.load(r).get("status") == "ok"
+        except (OSError, ValueError):
+            return False
+
+    def _watch(self):
+        """Stop the model after a quiet period; notice if it died."""
+        while True:
+            time.sleep(10)
+            with self._lock:
+                proc, status, idle = self._proc, self._status, time.monotonic() - self._last_used
+            if status != "ready":
+                continue
+            if proc is None or proc.poll() is not None:
+                self.stop("error", "the model server stopped unexpectedly")
+            elif idle > self.idle_s and not self._busy.locked():
+                self.stop()
+
+    # --- asking ----------------------------------------------------------
+    def ask(self, question):
+        """Answer `question` about the newest frame. Returns a dict with
+        either `answer` and `seconds`, or `error`."""
+        question = " ".join(str(question or "").split())[:MAX_QUESTION_CHARS]
+        if not question:
+            return {"error": "Type a question first."}
+        if self._status != "ready":
+            return {"error": "The model is not ready yet."}
+        if not self._busy.acquire(blocking=False):
+            return {"error": "Still answering the previous question."}
+        try:
+            free = _available_mb()
+            if free is not None and free < LOW_MEMORY_MB:
+                self.stop()
+                self.start()
+                return {"error": "Memory was running low, so the model is "
+                                 "reloading. Ask again in about 30 seconds."}
+            frame = self._frame
+            if frame is None:
+                return {"error": "No camera frame yet."}
+            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if not ok:
+                return {"error": "Could not read the camera frame."}
+            body = {"max_tokens": self.max_tokens, "temperature": 0.2, "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": [
+                    {"type": "image_url", "image_url": {
+                        "url": "data:image/jpeg;base64," + base64.b64encode(buf).decode()}},
+                    {"type": "text", "text": question}]}]}
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                json.dumps(body).encode(), {"Content-Type": "application/json"})
+            started = time.monotonic()
+            try:
+                with urllib.request.urlopen(request, timeout=90) as r:
+                    reply = json.load(r)
+                answer = reply["choices"][0]["message"]["content"].strip()
+            except (OSError, ValueError, KeyError, IndexError) as e:
+                return {"error": f"The model did not answer ({e})."}
+            result = {"question": question, "answer": answer,
+                      "seconds": round(time.monotonic() - started, 1), "ts": time.time()}
+            with self._lock:
+                self._last = result
+                self._last_used = time.monotonic()
+            return result
+        finally:
+            self._busy.release()

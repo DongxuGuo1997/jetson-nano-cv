@@ -47,3 +47,16 @@ web_port: 8080
 # Dashboard login. Empty = no login. Set it in the device's own copy of this
 # file, not in git. The browser asks for a user name too; any name works.
 web_password: ""
+
+# "Ask the camera": a small vision-language model answering questions about
+# the current frame, on the device, through llama.cpp's llama-server. Remove
+# the block (or set enabled: false) to hide the feature. The model is loaded
+# only when switched on in the dashboard and unloaded after idle_minutes.
+# See README for how to build llama.cpp and fetch the model.
+# vlm:
+#   enabled: true
+#   server: ~/llm/llama.cpp/build/bin/llama-server
+#   model: ~/llm/models/Qwen3VL-2B-Instruct-Q4_K_M.gguf
+#   mmproj: ~/llm/models/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf
+#   port: 8090
+#   idle_minutes: 10
