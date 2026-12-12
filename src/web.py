@@ -1,10 +1,14 @@
 """Web dashboard: live MJPEG stream, stats, device telemetry and controls.
 
 Meant for running headless on the Jetson — open http://<jetson-ip>:<port>
-from any browser on the same network. There is no login: anyone who can
-reach the port can watch the stream and change the demo settings.
+from any browser on the same network. Set `web_password` in config.yaml to
+require a login (HTTP Basic: any user name, that password); without it,
+anyone who can reach the port can watch the stream and change settings.
+The password travels unencrypted over plain HTTP, so it keeps casual
+visitors out but is not protection on a hostile network.
 """
 
+import hmac
 import json
 import logging
 import os
@@ -20,8 +24,10 @@ JPEG_QUALITY = 78
 
 
 class Dashboard:
-    def __init__(self, port=8080, runtime=None, telemetry=None, info=None, events=()):
+    def __init__(self, port=8080, runtime=None, telemetry=None, info=None, events=(),
+                 password=None):
         self.port = port
+        self._password = str(password) if password else None
         self._runtime = runtime
         self._telemetry = telemetry
         self._info = dict(info or {})
@@ -101,6 +107,17 @@ class Dashboard:
         def as_json(payload, status=200):
             return Response(json.dumps(payload), status=status,
                             mimetype="application/json")
+
+        @app.before_request
+        def require_login():
+            if self._password is None:
+                return None
+            auth = request.authorization
+            given = (auth.password or "") if auth else ""
+            if hmac.compare_digest(given.encode(), self._password.encode()):
+                return None
+            return Response("Login required", status=401, headers={
+                "WWW-Authenticate": 'Basic realm="People counter", charset="UTF-8"'})
 
         @app.route("/")
         def index():

@@ -9,6 +9,8 @@ height: 720
 fps: 30
 
 # Detection
+# A "-pose" model (yolov8n-pose.pt, yolov8s-pose.engine, ...) also finds
+# body joints, and the video then shows a skeleton on each person.
 model: yolov8n.pt   # swap for yolov8n.engine after TensorRT export on the Jetson
 imgsz: 640
 conf: 0.35
@@ -32,6 +34,7 @@ swap_direction: false
 privacy: false      # pixelate every detected person
 heatmap: false      # show where people have been standing/walking
 trails: true        # draw each person's recent path
+skeleton: true      # draw body joints (pose models only)
 
 # Crossing events (time, track number, direction — never images) are logged
 # here so today's counts survive a restart
@@ -41,3 +44,6 @@ db_path: data/counter.db
 headless: false     # true on the Jetson when no monitor is attached
 web: true           # serve live stream + stats at http://<jetson-ip>:<web_port>
 web_port: 8080
+# Dashboard login. Empty = no login. Set it in the device's own copy of this
+# file, not in git. The browser asks for a user name too; any name works.
+web_password: ""

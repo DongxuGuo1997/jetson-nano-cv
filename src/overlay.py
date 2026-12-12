@@ -11,6 +11,12 @@ TRACK_COLORS = [(237, 140, 51), (36, 102, 231), (136, 168, 0), (5, 142, 210),
 WHITE = (240, 240, 240)
 LINE = (60, 220, 240)
 
+# COCO 17-joint skeleton: pairs of joint indices to connect
+LIMBS = [(5, 6), (5, 7), (7, 9), (6, 8), (8, 10), (5, 11), (6, 12), (11, 12),
+         (11, 13), (13, 15), (12, 14), (14, 16), (0, 5), (0, 6)]
+HEAD_JOINTS = (1, 2, 3, 4)   # eyes and ears: skipped, the nose stands in for the head
+KPT_CONF = 0.5
+
 HEAT_W, HEAT_H = 96, 54
 HEAT_DECAY = 0.9985     # per frame; a spot fades to half in ~15 s at 30 fps
 TRAIL_LEN = 45
@@ -51,7 +57,7 @@ class Overlay:
                 del self._seen[tid]
                 self._trails.pop(tid, None)
 
-    def render(self, frame, people, settings, counter=None):
+    def render(self, frame, people, settings, counter=None, keypoints=None):
         h, w = frame.shape[:2]
         if settings.get("privacy"):
             self._pixelate(frame, people, w, h)
@@ -64,8 +70,23 @@ class Overlay:
                                   _color(tid), 2, cv2.LINE_AA)
         if counter is not None:
             self._draw_line(frame, counter, w, h)
-        for tid, x1, y1, x2, y2 in people:
+        skeleton = keypoints is not None and settings.get("skeleton", True)
+        for i, (tid, x1, y1, x2, y2) in enumerate(people):
+            if skeleton:
+                self._draw_skeleton(frame, keypoints[i], _color(tid))
             self._draw_box(frame, tid, x1, y1, x2, y2)
+
+    @staticmethod
+    def _draw_skeleton(frame, joints, color):
+        ok = joints[:, 2] >= KPT_CONF
+        pts = joints[:, :2].astype(int)
+        for a, b in LIMBS:
+            if ok[a] and ok[b]:
+                cv2.line(frame, tuple(pts[a]), tuple(pts[b]), color, 3, cv2.LINE_AA)
+        for j in range(len(pts)):
+            if ok[j] and j not in HEAD_JOINTS:
+                cv2.circle(frame, tuple(pts[j]), 5, WHITE, -1, cv2.LINE_AA)
+                cv2.circle(frame, tuple(pts[j]), 5, color, 2, cv2.LINE_AA)
 
     @staticmethod
     def _pixelate(frame, people, w, h):

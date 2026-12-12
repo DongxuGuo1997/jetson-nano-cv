@@ -3,7 +3,7 @@
 import threading
 
 MODES = ("entrance", "count")
-BOOLS = ("privacy", "heatmap", "trails", "swap_direction")
+BOOLS = ("privacy", "heatmap", "trails", "skeleton", "swap_direction")
 
 
 def _valid_line(line):
@@ -31,6 +31,7 @@ class Runtime:
             "privacy": bool(cfg.get("privacy", False)),
             "heatmap": bool(cfg.get("heatmap", False)),
             "trails": bool(cfg.get("trails", True)),
+            "skeleton": bool(cfg.get("skeleton", True)),
         }
 
     def get(self):

@@ -71,8 +71,10 @@ With `web: true` the counter serves a dashboard at `http://<device-ip>:8080`:
 
 Crossing events are logged to `data/counter.db` (time, track number,
 direction — never images), so today's totals survive a restart. The
-dashboard has no login: anyone who can reach the port can watch the stream
-and change these settings, so keep it on a trusted network.
+dashboard has no login by default: anyone who can reach the port can watch
+the stream and change these settings. Set `web_password` in `config.yaml`
+to require one (any user name, that password). It is sent unencrypted over
+plain HTTP, so still keep the dashboard on a trusted network or VPN.
 
 ## 2. Deploying on the Jetson Orin Nano
 

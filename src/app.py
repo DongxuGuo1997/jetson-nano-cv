@@ -58,10 +58,17 @@ def load_config(args):
     return cfg
 
 
-def track_people(model, frame, cfg):
-    """Run detect+track on one frame; returns a list of (track_id, x1, y1, x2, y2).
+def is_pose_model(name):
+    return "-pose" in str(name)
 
-    track_id is None when the tracker has not confirmed the detection yet.
+
+def track_people(model, frame, cfg):
+    """Run detect+track on one frame; returns (people, keypoints).
+
+    people is a list of (track_id, x1, y1, x2, y2); track_id is None when
+    the tracker has not confirmed the detection yet. keypoints is None for
+    a plain detection model, or for a pose model an array of shape
+    (len(people), 17, 3) holding x, y, confidence per COCO body joint.
     """
     results = model.track(frame, persist=True, classes=[0],
                           conf=cfg.get("conf", 0.35),
@@ -69,10 +76,14 @@ def track_people(model, frame, cfg):
                           tracker=cfg.get("tracker", "bytetrack.yaml"))
     boxes = results[0].boxes
     if boxes is None or len(boxes) == 0:
-        return []
+        return [], None
     xyxy = boxes.xyxy.cpu().numpy()
     ids = boxes.id.int().cpu().tolist() if boxes.id is not None else [None] * len(boxes)
-    return [(tid, *map(int, box)) for tid, box in zip(ids, xyxy)]
+    people = [(tid, *map(int, box)) for tid, box in zip(ids, xyxy)]
+    kpts = results[0].keypoints
+    if kpts is None or kpts.data is None or len(kpts.data) != len(people):
+        return people, None
+    return people, kpts.data.cpu().numpy()
 
 
 def make_counter(settings, entered=0, exited=0):
@@ -95,7 +106,8 @@ def main():
     headless = cfg.get("headless", False)
 
     model_name = cfg.get("model", "yolov8n.pt")
-    model = YOLO(model_name, task="detect")
+    pose = is_pose_model(model_name)
+    model = YOLO(model_name, task="pose" if pose else "detect")
     cap, is_file = open_source(cfg)
 
     runtime = Runtime(cfg)
@@ -111,9 +123,10 @@ def main():
         dashboard = Dashboard(cfg.get("web_port", 8080), runtime, telemetry, info={
             "device": device_name(),
             "model": model_name,
+            "pose": pose,
             "runtime": "TensorRT" if model_name.endswith(".engine") else "PyTorch",
             "tracker": cfg.get("tracker", "bytetrack.yaml").removesuffix(".yaml"),
-        }, events=store.recent())
+        }, events=store.recent(), password=cfg.get("web_password"))
         dashboard.start()
 
     fps, infer_ms, frames = 0.0, 0.0, 0
@@ -151,7 +164,7 @@ def main():
             entrance = settings["mode"] == "entrance"
 
             start = time.monotonic()
-            people = track_people(model, frame, cfg)
+            people, keypoints = track_people(model, frame, cfg)
             now = time.monotonic()
             infer_ms = 0.9 * infer_ms + 0.1 * (now - start) * 1000 if infer_ms else (now - start) * 1000
             fps = 0.9 * fps + 0.1 / max(now - last_loop, 1e-6)
@@ -180,7 +193,8 @@ def main():
 
             t_draw = time.monotonic()
             overlay.update(people, w, h)
-            overlay.render(frame, people, settings, counter if entrance else None)
+            overlay.render(frame, people, settings, counter if entrance else None,
+                           keypoints)
             t_pub = time.monotonic()
             if dashboard:
                 if now - last_sample >= 1.0:
