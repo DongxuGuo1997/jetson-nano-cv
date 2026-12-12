@@ -57,6 +57,23 @@ python -m src.app --source "tcp://0.0.0.0:8091?listen=1"
 
 On the Jetson none of this applies — the camera is just `source: 0`.
 
+## The dashboard
+
+With `web: true` the counter serves a dashboard at `http://<device-ip>:8080`:
+
+- live video with tracked people, their trails and the counting line
+- occupancy, in/out totals for today, a 10-minute chart and a door-activity log
+- device panel (on a Jetson): frame rate, AI latency, power draw, GPU/CPU load,
+  temperature and memory, read from `tegrastats`
+- live controls: entrance/headcount mode, privacy blur (pixelates every
+  person), heatmap, trails, move the counting line by clicking two points,
+  flip in/out, reset counts
+
+Crossing events are logged to `data/counter.db` (time, track number,
+direction — never images), so today's totals survive a restart. The
+dashboard has no login: anyone who can reach the port can watch the stream
+and change these settings, so keep it on a trusted network.
+
 ## 2. Deploying on the Jetson Orin Nano
 
 Full walkthrough (flashing, environment, run-on-boot, troubleshooting):

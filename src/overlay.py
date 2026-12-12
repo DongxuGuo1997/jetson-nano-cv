@@ -1,0 +1,127 @@
+"""Everything drawn on the video: boxes, trails, heatmap, privacy blur, line."""
+
+from collections import deque
+
+import cv2
+import numpy as np
+
+# BGR, one per track (picked by track number) — the dashboard's chart palette
+TRACK_COLORS = [(237, 140, 51), (36, 102, 231), (136, 168, 0), (5, 142, 210),
+                (139, 77, 226), (35, 172, 10), (239, 135, 152)]
+WHITE = (240, 240, 240)
+LINE = (60, 220, 240)
+
+HEAT_W, HEAT_H = 96, 54
+HEAT_DECAY = 0.9985     # per frame; a spot fades to half in ~15 s at 30 fps
+TRAIL_LEN = 45
+TRAIL_STALE = 30        # frames without a sighting before a trail is dropped
+
+
+def _color(tid):
+    return WHITE if tid is None else TRACK_COLORS[tid % len(TRACK_COLORS)]
+
+
+class Overlay:
+    def __init__(self):
+        self._heat = np.zeros((HEAT_H, HEAT_W), np.float32)
+        self._trails = {}     # track_id -> deque of (x, y) pixel points
+        self._seen = {}       # track_id -> frame index last seen
+        self._frame = 0
+
+    def clear(self):
+        self._heat[:] = 0
+        self._trails.clear()
+        self._seen.clear()
+
+    def update(self, people, w, h):
+        """Record this frame's foot points; call once per frame, before render."""
+        self._frame += 1
+        self._heat *= HEAT_DECAY
+        for tid, x1, y1, x2, y2 in people:
+            fx, fy = (x1 + x2) // 2, y2
+            gx = min(HEAT_W - 1, max(0, fx * HEAT_W // w))
+            gy = min(HEAT_H - 1, max(0, fy * HEAT_H // h))
+            self._heat[gy, gx] += 1.0
+            if tid is not None:
+                self._trails.setdefault(tid, deque(maxlen=TRAIL_LEN)).append((fx, fy))
+                self._seen[tid] = self._frame
+        if self._frame % TRAIL_STALE == 0:
+            cutoff = self._frame - TRAIL_STALE
+            for tid in [t for t, f in self._seen.items() if f < cutoff]:
+                del self._seen[tid]
+                self._trails.pop(tid, None)
+
+    def render(self, frame, people, settings, counter=None):
+        h, w = frame.shape[:2]
+        if settings.get("privacy"):
+            self._pixelate(frame, people, w, h)
+        if settings.get("heatmap"):
+            self._draw_heat(frame, w, h)
+        if settings.get("trails"):
+            for tid, pts in self._trails.items():
+                if len(pts) > 1:
+                    cv2.polylines(frame, [np.array(pts, np.int32)], False,
+                                  _color(tid), 2, cv2.LINE_AA)
+        if counter is not None:
+            self._draw_line(frame, counter, w, h)
+        for tid, x1, y1, x2, y2 in people:
+            self._draw_box(frame, tid, x1, y1, x2, y2)
+
+    @staticmethod
+    def _pixelate(frame, people, w, h):
+        for _, x1, y1, x2, y2 in people:
+            x1, y1, x2, y2 = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
+            bw, bh = x2 - x1, y2 - y1
+            if bw < 8 or bh < 8:
+                continue
+            roi = frame[y1:y2, x1:x2]
+            small = cv2.resize(roi, (max(1, bw // 28), max(1, bh // 28)),
+                               interpolation=cv2.INTER_LINEAR)
+            frame[y1:y2, x1:x2] = cv2.resize(small, (bw, bh),
+                                             interpolation=cv2.INTER_NEAREST)
+
+    def _draw_heat(self, frame, w, h):
+        peak = float(self._heat.max())
+        if peak <= 0:
+            return
+        blurred = cv2.GaussianBlur(self._heat, (0, 0), 2.0)
+        norm = np.clip(blurred / max(float(blurred.max()), 1e-6) * 255, 0, 255)
+        # inferno starts at black, so adding it leaves cold areas untouched
+        colored = cv2.applyColorMap(norm.astype(np.uint8), cv2.COLORMAP_INFERNO)
+        colored = cv2.resize(colored, (w, h), interpolation=cv2.INTER_LINEAR)
+        cv2.addWeighted(frame, 0.75, colored, 0.85, 0, dst=frame)
+
+    @staticmethod
+    def _draw_line(frame, counter, w, h):
+        p1 = (int(counter.x1 * w), int(counter.y1 * h))
+        p2 = (int(counter.x2 * w), int(counter.y2 * h))
+        cv2.line(frame, p1, p2, LINE, 2, cv2.LINE_AA)
+        # arrow on the side that counts as "in" (positive cross product)
+        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+        length = max((dx * dx + dy * dy) ** 0.5, 1e-6)
+        nx, ny = -dy / length, dx / length
+        if counter.swap:
+            nx, ny = -nx, -ny
+        mid = ((p1[0] + p2[0]) // 2, (p1[1] + p2[1]) // 2)
+        tip = (int(mid[0] + nx * 70), int(mid[1] + ny * 70))
+        cv2.arrowedLine(frame, mid, tip, LINE, 2, cv2.LINE_AA, tipLength=0.3)
+        label = (int(tip[0] + nx * 26) - 12, int(tip[1] + ny * 26) + 8)
+        cv2.putText(frame, "IN", label,
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, LINE, 2, cv2.LINE_AA)
+
+    @staticmethod
+    def _draw_box(frame, tid, x1, y1, x2, y2):
+        color = _color(tid)
+        c = max(10, min(x2 - x1, y2 - y1) // 5)   # corner bracket length
+        for (cx, cy), (sx, sy) in (((x1, y1), (1, 1)), ((x2, y1), (-1, 1)),
+                                   ((x1, y2), (1, -1)), ((x2, y2), (-1, -1))):
+            cv2.line(frame, (cx, cy), (cx + sx * c, cy), color, 3, cv2.LINE_AA)
+            cv2.line(frame, (cx, cy), (cx, cy + sy * c), color, 3, cv2.LINE_AA)
+        if tid is None:
+            return
+        label = f"#{tid}"
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+        top = max(0, y1 - th - 10)
+        cv2.rectangle(frame, (x1, top), (x1 + tw + 10, top + th + 8), color, -1)
+        cv2.putText(frame, label, (x1 + 5, top + th + 3),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (20, 20, 20), 2, cv2.LINE_AA)

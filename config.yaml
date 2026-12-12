@@ -12,6 +12,8 @@ fps: 30
 model: yolov8n.pt   # swap for yolov8n.engine after TensorRT export on the Jetson
 imgsz: 640
 conf: 0.35
+# Ultralytics' default tracker costs ~45 ms/frame on the Orin Nano; ByteTrack ~2 ms
+tracker: bytetrack.yaml
 
 # Mode:
 #   count    -> count people visible in the frame right now
@@ -25,6 +27,15 @@ line: [[0.5, 0.05], [0.5, 0.95]]
 
 # If "in" and "out" come out reversed for your camera angle, flip this.
 swap_direction: false
+
+# Video overlays — starting values; all can be switched live from the dashboard
+privacy: false      # pixelate every detected person
+heatmap: false      # show where people have been standing/walking
+trails: true        # draw each person's recent path
+
+# Crossing events (time, track number, direction — never images) are logged
+# here so today's counts survive a restart
+db_path: data/counter.db
 
 # Output
 headless: false     # true on the Jetson when no monitor is attached

@@ -10,10 +10,11 @@ class LineCounter:
     counts as "in" unless swap_direction inverts it.
     """
 
-    def __init__(self, line, swap_direction=False, stale_after=90):
+    def __init__(self, line, swap_direction=False, stale_after=90, margin=0.02):
         (self.x1, self.y1), (self.x2, self.y2) = line
         self.swap = swap_direction
         self.stale_after = stale_after
+        self.margin = margin  # dead band around the line, as a fraction of the frame
         self.entered = 0
         self.exited = 0
         self._sides = {}      # track_id -> last non-zero side (-1 or 1)
@@ -25,14 +26,17 @@ class LineCounter:
         return max(0, self.entered - self.exited)
 
     def _side(self, x, y):
-        cross = (self.x2 - self.x1) * (y - self.y1) - (self.y2 - self.y1) * (x - self.x1)
-        return 1 if cross > 0 else -1 if cross < 0 else 0
+        dx, dy = self.x2 - self.x1, self.y2 - self.y1
+        # signed distance from the line; inside the dead band counts as "on
+        # the line", so a box jittering next to it cannot rack up crossings
+        dist = (dx * (y - self.y1) - dy * (x - self.x1)) / max((dx * dx + dy * dy) ** 0.5, 1e-9)
+        return 1 if dist > self.margin else -1 if dist < -self.margin else 0
 
     def update(self, track_id, x, y):
         """Feed one normalized point for a track; returns "in", "out" or None."""
         self._last_seen[track_id] = self._frame
         side = self._side(x, y)
-        if side == 0:  # exactly on the line; wait for the next frame
+        if side == 0:  # on the line or within the dead band; wait
             return None
         prev = self._sides.get(track_id)
         self._sides[track_id] = side

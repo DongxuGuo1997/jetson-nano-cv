@@ -13,3 +13,6 @@ runs/
 videos/
 *.mp4
 *.avi
+
+# crossing-event log
+data/

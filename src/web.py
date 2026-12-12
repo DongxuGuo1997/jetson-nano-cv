@@ -1,82 +1,150 @@
-"""Minimal web dashboard: MJPEG live stream + JSON stats.
+"""Web dashboard: live MJPEG stream, stats, device telemetry and controls.
 
 Meant for running headless on the Jetson — open http://<jetson-ip>:<port>
-from any browser on the office network.
+from any browser on the same network. There is no login: anyone who can
+reach the port can watch the stream and change the demo settings.
 """
 
 import json
 import logging
+import os
 import threading
+import time
+from collections import deque
 
 import cv2
 
-_PAGE = """<!doctype html>
-<title>Office Person Counter</title>
-<style>
-  body { font-family: system-ui, sans-serif; background: #111; color: #eee;
-         margin: 0; text-align: center; }
-  h1 { font-size: 1.2rem; padding: 0.8rem 0 0; }
-  img { max-width: 96vw; border-radius: 8px; margin-top: 0.5rem; }
-  #stats { font-size: 1.1rem; padding: 0.6rem; color: #8f8; }
-</style>
-<h1>Office Person Counter</h1>
-<div id="stats">connecting...</div>
-<img src="/stream">
-<script>
-  setInterval(async () => {
-    const s = await (await fetch('/stats')).json();
-    document.getElementById('stats').textContent =
-      Object.entries(s).map(([k, v]) => `${k}: ${v}`).join('   |   ');
-  }, 1000);
-</script>
-"""
+_PAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
+HISTORY_SECONDS = 900   # one sample per second kept in memory
+JPEG_QUALITY = 78
 
 
 class Dashboard:
-    def __init__(self, port=8080):
+    def __init__(self, port=8080, runtime=None, telemetry=None, info=None, events=()):
         self.port = port
+        self._runtime = runtime
+        self._telemetry = telemetry
+        self._info = dict(info or {})
+        self._started = time.time()
+        self._cond = threading.Condition()
+        self._frame = None
         self._jpeg = None
         self._stats = {}
-        self._cond = threading.Condition()
+        self._viewers = 0
+        self._history = deque(maxlen=HISTORY_SECONDS)   # (unix ts, people, occupancy)
+        self._events = deque(events, maxlen=30)         # newest first
 
+    # --- called from the main loop -------------------------------------
     def publish(self, frame, stats):
-        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        if not ok:
-            return
+        """Hand over the annotated frame; JPEG-encodes only while someone watches."""
+        jpeg = None
+        if self._viewers > 0:
+            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+            jpeg = buf.tobytes() if ok else None
         with self._cond:
-            self._jpeg = buf.tobytes()
+            self._frame = frame
             self._stats = dict(stats)
-            self._cond.notify_all()
+            if jpeg is not None:
+                self._jpeg = jpeg
+                self._cond.notify_all()
 
+    def sample(self, people, occupancy):
+        with self._cond:
+            self._history.append((round(time.time(), 1), people, occupancy))
+
+    def add_event(self, event):
+        with self._cond:
+            self._events.appendleft(event)
+
+    def clear(self):
+        with self._cond:
+            self._history.clear()
+            self._events.clear()
+
+    # --- web side --------------------------------------------------------
     def _frames(self):
-        while True:
+        with self._cond:
+            self._viewers += 1
+        try:
+            while True:
+                with self._cond:
+                    self._cond.wait(timeout=5)
+                    jpeg = self._jpeg
+                if jpeg is None:
+                    continue
+                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+        finally:
             with self._cond:
-                self._cond.wait(timeout=5)
-                jpeg = self._jpeg
-            if jpeg is None:
-                continue
-            yield (b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
+                self._viewers -= 1
+
+    def _state(self):
+        settings = self._runtime.get()[0] if self._runtime else {}
+        telemetry = self._telemetry.snapshot() if self._telemetry else {}
+        with self._cond:
+            return {
+                "now": time.time(),
+                "uptime_s": round(time.time() - self._started),
+                "stats": dict(self._stats),
+                "history": list(self._history),
+                "events": list(self._events),
+                "settings": settings,
+                "telemetry": telemetry,
+                "info": self._info,
+            }
 
     def start(self):
-        from flask import Flask, Response
+        from flask import Flask, Response, request
 
         app = Flask(__name__)
         logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
+        def as_json(payload, status=200):
+            return Response(json.dumps(payload), status=status,
+                            mimetype="application/json")
+
         @app.route("/")
         def index():
-            return _PAGE
+            with open(_PAGE_PATH, encoding="utf-8") as f:
+                return Response(f.read(), mimetype="text/html")
 
         @app.route("/stream")
         def stream():
             return Response(self._frames(),
                             mimetype="multipart/x-mixed-replace; boundary=frame")
 
-        @app.route("/stats")
+        @app.route("/snapshot.jpg")
+        def snapshot():
+            with self._cond:
+                frame = self._frame
+            if frame is None:
+                return Response("no frame yet", status=503)
+            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+            return Response(buf.tobytes(), mimetype="image/jpeg")
+
+        @app.route("/stats")          # kept for scripts that poll the old endpoint
         def stats():
             with self._cond:
-                return Response(json.dumps(self._stats),
-                                mimetype="application/json")
+                return as_json(self._stats)
+
+        @app.route("/api/state")
+        def state():
+            return as_json(self._state())
+
+        @app.route("/api/settings", methods=["POST"])
+        def settings():
+            if self._runtime is None:
+                return as_json({"error": "settings are read-only"}, 409)
+            applied = self._runtime.update(request.get_json(silent=True))
+            if not applied:
+                return as_json({"error": "no valid settings in request"}, 400)
+            return as_json({"applied": applied, "settings": self._runtime.get()[0]})
+
+        @app.route("/api/reset", methods=["POST"])
+        def reset():
+            if self._runtime is None:
+                return as_json({"error": "reset is unavailable"}, 409)
+            self._runtime.request_reset()
+            return as_json({"ok": True})
 
         thread = threading.Thread(
             target=lambda: app.run(host="0.0.0.0", port=self.port,

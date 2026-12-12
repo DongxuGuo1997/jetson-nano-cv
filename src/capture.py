@@ -69,7 +69,10 @@ def open_source(cfg):
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.get("width", 1280))
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.get("height", 720))
         cap.set(cv2.CAP_PROP_FPS, cfg.get("fps", 30))
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        # Do NOT set CAP_PROP_BUFFERSIZE=1 here: with a single V4L2 buffer the
+        # camera has nowhere to put the next frame while this one is being
+        # decoded, so it drops every other frame (15 FPS instead of 30).
+        # LatestFrameReader already keeps latency low by draining the queue.
         is_file = False
     elif "://" in source:
         # network stream, e.g. tcp://0.0.0.0:8090?listen=1 pushed from

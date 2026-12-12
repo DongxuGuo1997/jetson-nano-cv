@@ -9,6 +9,7 @@ Press q or ESC in the video window to quit (Ctrl-C when headless).
 
 import argparse
 import time
+from datetime import date
 
 import cv2
 import yaml
@@ -17,14 +18,20 @@ from ultralytics import YOLO
 try:
     from src.capture import open_source
     from src.counter import LineCounter
+    from src.overlay import Overlay
+    from src.runtime import Runtime
+    from src.store import EventStore
+    from src.telemetry import Telemetry, device_name
     from src.web import Dashboard
 except ImportError:  # run directly as `python src/app.py`
     from capture import open_source
     from counter import LineCounter
+    from overlay import Overlay
+    from runtime import Runtime
+    from store import EventStore
+    from telemetry import Telemetry, device_name
     from web import Dashboard
 
-GREEN = (80, 220, 80)
-YELLOW = (60, 220, 240)
 WHITE = (240, 240, 240)
 
 
@@ -58,7 +65,8 @@ def track_people(model, frame, cfg):
     """
     results = model.track(frame, persist=True, classes=[0],
                           conf=cfg.get("conf", 0.35),
-                          imgsz=cfg.get("imgsz", 640), verbose=False)
+                          imgsz=cfg.get("imgsz", 640), verbose=False,
+                          tracker=cfg.get("tracker", "bytetrack.yaml"))
     boxes = results[0].boxes
     if boxes is None or len(boxes) == 0:
         return []
@@ -67,38 +75,55 @@ def track_people(model, frame, cfg):
     return [(tid, *map(int, box)) for tid, box in zip(ids, xyxy)]
 
 
-def annotate(frame, people, counter, stats):
-    h, w = frame.shape[:2]
-    for tid, x1, y1, x2, y2 in people:
-        cv2.rectangle(frame, (x1, y1), (x2, y2), GREEN, 2)
-        if tid is not None:
-            cv2.putText(frame, f"#{tid}", (x1, y1 - 6),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, GREEN, 2)
-    if counter is not None:
-        p1 = (int(counter.x1 * w), int(counter.y1 * h))
-        p2 = (int(counter.x2 * w), int(counter.y2 * h))
-        cv2.line(frame, p1, p2, YELLOW, 2)
-    banner = "   ".join(f"{k}: {v}" for k, v in stats.items())
-    cv2.rectangle(frame, (0, 0), (w, 34), (0, 0, 0), -1)
+def make_counter(settings, entered=0, exited=0):
+    counter = LineCounter(settings["line"], settings["swap_direction"])
+    counter.entered, counter.exited = entered, exited
+    return counter
+
+
+def draw_banner(frame, stats):
+    """Stats strip for the local video window (the dashboard has its own)."""
+    banner = "   ".join(f"{k}: {v}" for k, v in stats.items()
+                        if k in ("people", "fps", "in", "out", "occupancy"))
+    cv2.rectangle(frame, (0, 0), (frame.shape[1], 34), (0, 0, 0), -1)
     cv2.putText(frame, banner, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.65, WHITE, 2)
 
 
 def main():
     args = parse_args()
     cfg = load_config(args)
-    entrance = cfg.get("mode", "entrance") == "entrance"
+    headless = cfg.get("headless", False)
 
-    model = YOLO(cfg.get("model", "yolov8n.pt"), task="detect")
+    model_name = cfg.get("model", "yolov8n.pt")
+    model = YOLO(model_name, task="detect")
     cap, is_file = open_source(cfg)
-    counter = LineCounter(cfg["line"], cfg.get("swap_direction", False)) if entrance else None
+
+    runtime = Runtime(cfg)
+    settings, version = runtime.get()
+    store = EventStore(cfg.get("db_path", "data/counter.db"))
+    counter = make_counter(settings, *store.totals_today())
+    overlay = Overlay()
+    telemetry = Telemetry()
+    telemetry.start()
+
     dashboard = None
     if cfg.get("web", False):
-        dashboard = Dashboard(cfg.get("web_port", 8080))
+        dashboard = Dashboard(cfg.get("web_port", 8080), runtime, telemetry, info={
+            "device": device_name(),
+            "model": model_name,
+            "runtime": "TensorRT" if model_name.endswith(".engine") else "PyTorch",
+            "tracker": cfg.get("tracker", "bytetrack.yaml").removesuffix(".yaml"),
+        }, events=store.recent())
         dashboard.start()
 
-    fps, frames, last_log = 0.0, 0, time.monotonic()
+    fps, infer_ms, frames = 0.0, 0.0, 0
+    stage_ms = {}
+    seen = set()                      # track numbers seen since start / reset
+    today = date.today()
+    last_loop = last_log = last_sample = time.monotonic()
     try:
         while True:
+            t_read = time.monotonic()
             ok, frame = cap.read()
             if not ok:
                 if is_file:  # loop test footage forever
@@ -108,36 +133,74 @@ def main():
                 time.sleep(0.5)
                 continue
 
+            # settings changed from the dashboard since the last frame?
+            new_settings, new_version = runtime.get()
+            if new_version != version:
+                settings, version = new_settings, new_version
+                counter = make_counter(settings, counter.entered, counter.exited)
+            if runtime.take_reset():
+                store.reset()
+                counter = make_counter(settings)
+                overlay.clear()
+                seen.clear()
+                if dashboard:
+                    dashboard.clear()
+            if date.today() != today:  # totals are per day
+                today = date.today()
+                counter = make_counter(settings)
+            entrance = settings["mode"] == "entrance"
+
             start = time.monotonic()
             people = track_people(model, frame, cfg)
-            fps = 0.9 * fps + 0.1 / max(time.monotonic() - start, 1e-6)
+            now = time.monotonic()
+            infer_ms = 0.9 * infer_ms + 0.1 * (now - start) * 1000 if infer_ms else (now - start) * 1000
+            fps = 0.9 * fps + 0.1 / max(now - last_loop, 1e-6)
+            last_loop = now
 
-            stats = {"people": len(people), "fps": round(fps, 1)}
+            h, w = frame.shape[:2]
+            seen.update(tid for tid, *_ in people if tid is not None)
+            stats = {"people": len(people), "fps": round(fps, 1),
+                     "infer_ms": round(infer_ms, 1), "seen": len(seen),
+                     "frames": frames + 1, "mode": settings["mode"], "ms": stage_ms}
             if entrance:
-                h, w = frame.shape[:2]
                 for tid, x1, y1, x2, y2 in people:
                     if tid is None:
                         continue
                     # bottom-center of the box ~= where the feet are
                     event = counter.update(tid, (x1 + x2) / 2 / w, y2 / h)
                     if event:
+                        record = store.add(tid, event, counter.occupancy)
+                        if dashboard:
+                            dashboard.add_event(record)
                         print(f"[{time.strftime('%H:%M:%S')}] #{tid} went {event} "
                               f"(occupancy {counter.occupancy})")
                 counter.next_frame()
-                stats.update({"in": counter.entered, "out": counter.exited,
-                              "occupancy": counter.occupancy})
+            stats.update({"in": counter.entered, "out": counter.exited,
+                          "occupancy": counter.occupancy})
 
-            annotate(frame, people, counter, stats)
+            t_draw = time.monotonic()
+            overlay.update(people, w, h)
+            overlay.render(frame, people, settings, counter if entrance else None)
+            t_pub = time.monotonic()
             if dashboard:
+                if now - last_sample >= 1.0:
+                    dashboard.sample(len(people), counter.occupancy)
+                    last_sample = now
                 dashboard.publish(frame, stats)
+            # where the frame's time went (reported with the next frame's stats):
+            # waiting for the camera, drawing overlays, encoding for the dashboard
+            stage_ms = {"wait": round((start - t_read) * 1000, 1),
+                           "draw": round((t_pub - t_draw) * 1000, 1),
+                           "publish": round((time.monotonic() - t_pub) * 1000, 1)}
 
-            if not cfg.get("headless", False):
+            if not headless:
+                draw_banner(frame, stats)
                 cv2.imshow("Office Person Counter", frame)
                 if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                     break
-            elif time.monotonic() - last_log > 5:
+            elif now - last_log > 30:
                 print(" ".join(f"{k}={v}" for k, v in stats.items()))
-                last_log = time.monotonic()
+                last_log = now
 
             frames += 1
             if args.max_frames and frames >= args.max_frames:
@@ -146,6 +209,8 @@ def main():
         pass
     finally:
         cap.release()
+        telemetry.stop()
+        store.close()
         cv2.destroyAllWindows()
         print(f"processed {frames} frames")
 
