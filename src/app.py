@@ -178,9 +178,11 @@ def main():
                 seen.clear()
                 if dashboard:
                     dashboard.clear()
-            if date.today() != today:  # totals are per day
+            if date.today() != today:  # totals and the activity log are per day
                 today = date.today()
                 counter = make_counter(settings)
+                if dashboard:
+                    dashboard.new_day()
             entrance = settings["mode"] == "entrance"
 
             start = time.monotonic()

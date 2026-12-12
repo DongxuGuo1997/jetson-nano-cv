@@ -35,7 +35,7 @@
 
   #stage { position: relative; line-height: 0; border-radius: 8px; overflow: hidden;
            background: #000; aspect-ratio: 16 / 9; }
-  #stage img { width: 100%; height: 100%; object-fit: contain; }
+  #stage canvas { width: 100%; height: 100%; object-fit: contain; }
   #stage.picking { cursor: crosshair; outline: 2px solid var(--s1); }
   #camlost { position: absolute; inset: 0; display: none; align-items: center;
              justify-content: center; text-align: center; padding: 20px;
@@ -145,7 +145,7 @@
 <main>
   <div class="col">
     <section class="card" id="stagecard">
-      <div id="stage"><img id="video" src="/stream" alt="Live camera view with detected people outlined">
+      <div id="stage"><canvas id="video" width="1280" height="720" role="img" aria-label="Live camera view with detected people outlined"></canvas>
         <div id="camlost" role="status">Camera disconnected.<br>It reconnects by itself when plugged back in.</div></div>
       <div class="controls">
         <button id="mode-entrance" data-mode="entrance">Entrance counting</button>
@@ -243,7 +243,7 @@ const $ = id => document.getElementById(id);
 const WINDOW_S = 600;
 // absolute URLs: a relative fetch fails if the page was opened as user:pass@host
 const API = location.origin;
-let state = null, hoverX = null, picking = false, picks = [], wasOffline = false;
+let state = null, hoverX = null, picking = false, picks = [];
 
 const clock = ts => new Date(ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 const show = (id, v, digits = 0) => { $(id).textContent = (v === undefined || v === null) ? '–' : Number(v).toFixed(digits); };
@@ -521,15 +521,86 @@ $('askbtn').addEventListener('click', () => ask($('question').value));
 $('question').addEventListener('keydown', e => { if (e.key === 'Enter') ask($('question').value); });
 document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => ask(b.dataset.q)));
 
+// Live video. The Jetson sends one continuous stream of JPEG frames (/video):
+// for each frame a 4-byte length, then the JPEG. The page reads the stream,
+// decodes each frame and draws it on the canvas. Pointing an <img> at the
+// MJPEG stream (/stream) would be simpler, but that left the picture black in
+// a browser that was receiving the frames; drawing them here does not depend
+// on the browser's own handling of such streams.
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Takes one frame off the front of the received bytes: {jpeg, rest}, or null
+// while the frame is still incomplete.
+function takeFrame(bytes) {
+  if (bytes.length < 4) return null;
+  const length = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+  if (length > 20e6) throw new Error('unexpected video stream format');
+  if (bytes.length < 4 + length) return null;
+  return {jpeg: bytes.subarray(4, 4 + length), rest: bytes.subarray(4 + length)};
+}
+
+async function decodeFrame(blob) {
+  if (window.createImageBitmap) return createImageBitmap(blob);
+  const img = new Image(), url = URL.createObjectURL(blob);    // very old browsers
+  try { img.src = url; await img.decode(); } finally { URL.revokeObjectURL(url); }
+  return img;
+}
+
+// Only the newest frame waits to be drawn: if this browser decodes slower than
+// frames arrive, older ones are dropped and the picture never falls behind.
+let waitingFrame = null, painting = false;
+async function paint() {
+  const canvas = $('video'), ctx = canvas.getContext('2d');
+  painting = true;
+  while (waitingFrame) {
+    const jpeg = waitingFrame; waitingFrame = null;
+    try {
+      const image = await decodeFrame(new Blob([jpeg], {type: 'image/jpeg'}));
+      if (canvas.width !== image.width || canvas.height !== image.height) {
+        canvas.width = image.width; canvas.height = image.height;
+      }
+      ctx.drawImage(image, 0, 0);
+      if (image.close) image.close();
+    } catch (e) { /* a damaged frame: skip it */ }
+  }
+  painting = false;
+}
+
+async function videoLoop() {
+  for (;;) {
+    try {
+      const res = await fetch(API + '/video', {cache: 'no-store'});
+      if (!res.ok || !res.body) throw new Error('no video stream');
+      const reader = res.body.getReader();
+      try {
+        let bytes = new Uint8Array(0);
+        for (;;) {
+          const {value, done} = await reader.read();
+          if (done) break;
+          const joined = new Uint8Array(bytes.length + value.length);
+          joined.set(bytes); joined.set(value, bytes.length);
+          bytes = joined;
+          for (let part; (part = takeFrame(bytes)); ) {
+            bytes = part.rest;
+            if (document.hidden) continue;       // tab in the background: nothing to draw
+            waitingFrame = part.jpeg;
+            if (!painting) paint();
+          }
+        }
+      } finally { reader.cancel().catch(() => {}); }
+    } catch (e) { /* counter restarting or network gone: reconnect below */ }
+    await sleep(1000);
+  }
+}
+videoLoop();
+
 async function poll() {
   try {
     const res = await fetch(API + '/api/state', {cache: 'no-store'});
     state = await res.json();
     $('status').classList.remove('off');
-    if (wasOffline) { $('video').src = '/stream?' + Date.now(); wasOffline = false; }
     renderTiles(state); renderControls(state); renderEvents(state); renderChart(state); renderVlm(state); renderLatest(state);
   } catch (e) {
-    wasOffline = true;
     $('status').classList.add('off');
     $('statustext').textContent = 'Offline — counter not reachable';
   }

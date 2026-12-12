@@ -56,6 +56,11 @@ class Dashboard:
                 self._jpeg = jpeg
                 self._cond.notify_all()
 
+    def new_day(self):
+        """Midnight: the activity log is per day, like the totals."""
+        with self._cond:
+            self._events.clear()
+
     def set_camera(self, connected):
         """Called when the camera drops out or comes back."""
         with self._cond:
@@ -84,7 +89,8 @@ class Dashboard:
             self._events.clear()
 
     # --- web side --------------------------------------------------------
-    def _frames(self):
+    def _frames(self, pack):
+        """Yields every new frame, wrapped by pack(jpeg), for one viewer."""
         with self._cond:
             self._viewers += 1
         try:
@@ -94,7 +100,7 @@ class Dashboard:
                     jpeg = self._jpeg
                 if jpeg is None:
                     continue
-                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+                yield pack(jpeg)
         finally:
             with self._cond:
                 self._viewers -= 1
@@ -144,8 +150,22 @@ class Dashboard:
 
         @app.route("/stream")
         def stream():
-            return Response(self._frames(),
-                            mimetype="multipart/x-mixed-replace; boundary=frame")
+            """MJPEG, for video players and other tools."""
+            return Response(
+                self._frames(lambda jpeg: b"--frame\r\nContent-Type: image/jpeg\r\n\r\n"
+                             + jpeg + b"\r\n"),
+                mimetype="multipart/x-mixed-replace; boundary=frame")
+
+        @app.route("/video")
+        def video():
+            """The same frames for the dashboard page, which draws them itself:
+            a plain byte stream, each frame as a 4-byte length (big-endian)
+            followed by the JPEG. Not MJPEG, because Safari takes an MJPEG
+            response apart itself and the page's script never sees the frames."""
+            return Response(
+                self._frames(lambda jpeg: len(jpeg).to_bytes(4, "big") + jpeg),
+                mimetype="application/octet-stream",
+                headers={"Cache-Control": "no-store"})
 
         @app.route("/snapshot.jpg")
         def snapshot():

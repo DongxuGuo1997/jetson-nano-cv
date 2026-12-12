@@ -187,7 +187,7 @@ Everything lives in `config.yaml`:
 | `swap_direction` | flip if in/out are reversed for your camera angle |
 | `conf` / `imgsz` | detection confidence threshold / inference size |
 | `headless` | disable the local video window |
-| `web` / `web_port` | browser dashboard (MJPEG stream + JSON `/stats`) |
+| `web` / `web_port` | browser dashboard (live video, controls, JSON `/stats`; MJPEG video for other tools at `/stream`) |
 
 **Placing the line:** open the dashboard, look at where people pass through
 the doorway, and set the line to cut across that path (people must cross
