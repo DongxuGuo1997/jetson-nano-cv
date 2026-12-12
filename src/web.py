@@ -38,6 +38,7 @@ class Dashboard:
         self._jpeg = None
         self._stats = {}
         self._viewers = 0
+        self._camera = True
         self._history = deque(maxlen=HISTORY_SECONDS)   # (unix ts, people, occupancy)
         self._events = deque(events, maxlen=30)         # newest first
 
@@ -54,6 +55,13 @@ class Dashboard:
             if jpeg is not None:
                 self._jpeg = jpeg
                 self._cond.notify_all()
+
+    def set_camera(self, connected):
+        """Called when the camera drops out or comes back."""
+        with self._cond:
+            self._camera = bool(connected)
+            if not connected and self._stats:
+                self._stats.update(people=0, fps=0.0)
 
     def sample(self, people, occupancy):
         with self._cond:
@@ -98,6 +106,7 @@ class Dashboard:
             return {
                 "now": time.time(),
                 "uptime_s": round(time.time() - self._started),
+                "camera": self._camera,
                 "stats": dict(self._stats),
                 "history": list(self._history),
                 "events": [dict(e) for e in self._events],
@@ -181,6 +190,18 @@ class Dashboard:
             else:
                 self._vlm.stop()
             return as_json(self._vlm.state())
+
+        @app.route("/api/ask/stream", methods=["POST"])
+        def ask_stream():
+            """Same as /api/ask, but the answer arrives as it is generated:
+            one JSON object per line ({"delta": ...}, then a final object
+            with "done" or "error")."""
+            if self._vlm is None:
+                return as_json({"error": "no vision-language model is configured"}, 409)
+            question = (request.get_json(silent=True) or {}).get("question")
+            lines = (json.dumps(part) + "\n" for part in self._vlm.ask_stream(question))
+            return Response(lines, mimetype="application/x-ndjson",
+                            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
         @app.route("/api/ask", methods=["POST"])
         def ask():

@@ -19,11 +19,17 @@ _POWER = re.compile(r"VDD_IN (\d+)mW")
 
 
 def device_name():
+    """Short board name for the dashboard header, e.g. "Jetson Orin Nano Super"
+    (the device tree says "NVIDIA Jetson Orin Nano Engineering Reference
+    Developer Kit Super")."""
     try:
         with open("/proc/device-tree/model") as f:
-            return f.read().strip("\x00\n ")
+            name = f.read().strip("\x00\n ")
     except OSError:
         return f"{platform.node()} ({platform.machine()})"
+    for filler in ("NVIDIA ", "Engineering Reference ", "Developer Kit "):
+        name = name.replace(filler, "")
+    return " ".join(name.split())
 
 
 def parse_line(line):

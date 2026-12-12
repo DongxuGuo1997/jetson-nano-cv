@@ -45,20 +45,72 @@ class LatestFrameReader:
 
     def release(self):
         self._stop = True
-        self._thread.join(timeout=2)
-        self._cap.release()
+        # An unplugged camera can leave the drain thread blocked inside
+        # read() for several seconds. Releasing the capture under it can
+        # crash OpenCV, so if it does not finish, leave the capture to it.
+        self._thread.join(timeout=12)
+        if not self._thread.is_alive():
+            self._cap.release()
 
 
-def open_source(cfg):
-    """Open the configured video source.
+class ReconnectingSource:
+    """A live source that survives the camera being unplugged.
 
-    Returns (capture, is_file); is_file lets the main loop rewind a video
-    file when it reaches the end instead of exiting.
+    When the source stops delivering frames it is closed, and read() then
+    returns (False, None) while it tries to reopen the source every
+    `retry_s` seconds. `connected` tells the caller which state it is in.
+    The source may also be missing at start; it is picked up when it appears.
     """
-    source = cfg.get("source", 0)
-    if isinstance(source, str) and source.isdigit():
-        source = int(source)
 
+    def __init__(self, opener, retry_s=2.0, describe="video source"):
+        self._opener = opener          # () -> LatestFrameReader; raises RuntimeError
+        self._retry_s = retry_s
+        self._describe = describe
+        self._reader = None
+        self._next_try = 0.0
+        self.connected = False
+        self._try_open(first=True)
+
+    def _try_open(self, first=False):
+        self._next_try = time.monotonic() + self._retry_s
+        try:
+            self._reader = self._opener()
+        except RuntimeError as e:
+            if first:
+                print(f"{e}; retrying every {self._retry_s:g} s until it appears")
+            return False
+        self.connected = True
+        if not first:
+            print(f"{self._describe} reconnected")
+        return True
+
+    def read(self):
+        if self._reader is not None:
+            ok, frame = self._reader.read()
+            if ok:
+                return True, frame
+            print(f"{self._describe} stopped delivering frames; reconnecting...")
+            self.connected = False
+            reader, self._reader = self._reader, None
+            reader.release()
+            self._next_try = time.monotonic() + self._retry_s   # let USB settle
+            return False, None
+        wait = self._next_try - time.monotonic()
+        if wait > 0:
+            time.sleep(min(wait, 0.25))     # pace the caller's retry loop
+            return False, None
+        if not self._try_open():
+            return False, None
+        return self._reader.read()
+
+    def release(self):
+        if self._reader is not None:
+            self._reader.release()
+            self._reader = None
+
+
+def _open_live(cfg, source):
+    """Open a camera index or network stream; raises RuntimeError if it fails."""
     if isinstance(source, int):
         cap = cv2.VideoCapture(source, cv2.CAP_V4L2)
         if not cap.isOpened():
@@ -73,8 +125,7 @@ def open_source(cfg):
         # camera has nowhere to put the next frame while this one is being
         # decoded, so it drops every other frame (15 FPS instead of 30).
         # LatestFrameReader already keeps latency low by draining the queue.
-        is_file = False
-    elif "://" in source:
+    else:
         # network stream, e.g. tcp://0.0.0.0:8090?listen=1 pushed from
         # Windows ffmpeg (see scripts/stream_from_windows.sh); opening can
         # race the sender or a lingering TIME_WAIT socket, so retry
@@ -86,13 +137,31 @@ def open_source(cfg):
                 break
             print(f"stream not ready (attempt {attempt + 1}/5), retrying...")
             time.sleep(3)
-        is_file = False
-    else:
-        cap = cv2.VideoCapture(source)
-        is_file = True
-
     if not cap.isOpened():
+        cap.release()
         raise RuntimeError(f"Could not open video source: {source!r}")
-    if not is_file:
-        cap = LatestFrameReader(cap)
-    return cap, is_file
+    return cap
+
+
+def open_source(cfg):
+    """Open the configured video source.
+
+    Returns (capture, is_file). A video file is a plain cv2.VideoCapture and
+    is_file lets the main loop rewind it at the end. A camera or network
+    stream is a ReconnectingSource: its read() returns (False, None) while
+    the source is away and it reconnects by itself.
+    """
+    source = cfg.get("source", 0)
+    if isinstance(source, str) and source.isdigit():
+        source = int(source)
+
+    if isinstance(source, str) and "://" not in source:
+        cap = cv2.VideoCapture(source)
+        if not cap.isOpened():
+            raise RuntimeError(f"Could not open video source: {source!r}")
+        return cap, True
+
+    describe = f"camera {source}" if isinstance(source, int) else "video stream"
+    live = ReconnectingSource(lambda: LatestFrameReader(_open_live(cfg, source)),
+                              describe=describe)
+    return live, False

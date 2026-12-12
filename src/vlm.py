@@ -218,6 +218,48 @@ class VLM:
         finally:
             self._busy.release()
 
+    def ask_stream(self, question):
+        """Like ask(), but yields the answer as it is generated: dicts with
+        `delta` (a piece of text), then one final dict with `done` plus the
+        full `answer` and `seconds`, or with `error`."""
+        question = " ".join(str(question or "").split())[:MAX_QUESTION_CHARS]
+        if not question:
+            yield {"error": "Type a question first."}
+            return
+        if self._status != "ready":
+            yield {"error": "The model is not ready yet."}
+            return
+        if not self._busy.acquire(timeout=12):
+            yield {"error": "Still answering the previous question."}
+            return
+        try:        # also runs if the browser goes away mid-answer
+            if self._reload_if_low_memory():
+                yield {"error": "Memory was running low, so the model is "
+                                "reloading. Ask again in about 30 seconds."}
+                return
+            frame = self._frame
+            if frame is None:
+                yield {"error": "No camera frame yet."}
+                return
+            started, first, parts = time.monotonic(), None, []
+            try:
+                for piece in self._request(frame, question, self.max_tokens, stream=True):
+                    if first is None:
+                        first = round(time.monotonic() - started, 1)
+                    parts.append(piece)
+                    yield {"delta": piece}
+            except RuntimeError as e:
+                yield {"error": str(e)}
+                return
+            result = {"question": question, "answer": "".join(parts).strip(),
+                      "seconds": round(time.monotonic() - started, 1),
+                      "first_word_s": first, "ts": time.time()}
+            with self._lock:
+                self._last = result
+            yield dict(result, done=True)
+        finally:
+            self._busy.release()
+
     def _reload_if_low_memory(self):
         free = _available_mb()
         if free is None or free >= LOW_MEMORY_MB:
@@ -229,10 +271,18 @@ class VLM:
     def _complete(self, image, question, max_tokens):
         """One request to the model. Returns (text, seconds); raises
         RuntimeError with a readable message. Caller holds self._busy."""
+        started = time.monotonic()
+        text = "".join(self._request(image, question, max_tokens, stream=False)).strip()
+        return text, round(time.monotonic() - started, 1)
+
+    def _request(self, image, question, max_tokens, stream):
+        """Send one image+question to llama-server and yield the reply text:
+        in pieces as they are generated if `stream`, else in one piece.
+        Raises RuntimeError with a readable message. Caller holds self._busy."""
         ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
         if not ok:
             raise RuntimeError("Could not read the camera frame.")
-        body = {"max_tokens": max_tokens, "temperature": 0.2, "messages": [
+        body = {"max_tokens": max_tokens, "temperature": 0.2, "stream": stream, "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {
@@ -241,16 +291,27 @@ class VLM:
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/v1/chat/completions",
             json.dumps(body).encode(), {"Content-Type": "application/json"})
-        started = time.monotonic()
         try:
             with urllib.request.urlopen(request, timeout=90) as r:
-                reply = json.load(r)
-            text = reply["choices"][0]["message"]["content"].strip()
+                if not stream:
+                    yield json.load(r)["choices"][0]["message"]["content"]
+                else:
+                    for raw in r:       # server-sent events: "data: {json}" lines
+                        line = raw.decode("utf-8", "replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        choices = json.loads(payload).get("choices") or [{}]
+                        piece = (choices[0].get("delta") or {}).get("content")
+                        if piece:
+                            yield piece
         except (OSError, ValueError, KeyError, IndexError) as e:
             raise RuntimeError(f"The model did not answer ({e}).") from e
-        with self._lock:
-            self._last_used = time.monotonic()
-        return text, round(time.monotonic() - started, 1)
+        finally:
+            with self._lock:
+                self._last_used = time.monotonic()
 
     # --- narrating door events -------------------------------------------
     def narrate(self, frame, box, direction, on_done):

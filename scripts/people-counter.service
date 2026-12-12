@@ -1,5 +1,6 @@
 # systemd *user* service: starts the counter at boot and restarts it if it
-# crashes or the camera is unplugged. No sudo needed. Install on the Jetson:
+# crashes. (A missing or unplugged camera does not need a restart: the app
+# keeps running and reconnects by itself.) No sudo needed. Install on the Jetson:
 #
 #   mkdir -p ~/.config/systemd/user
 #   cp scripts/people-counter.service ~/.config/systemd/user/

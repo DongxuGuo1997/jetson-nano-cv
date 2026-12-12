@@ -37,6 +37,9 @@
            background: #000; aspect-ratio: 16 / 9; }
   #stage img { width: 100%; height: 100%; object-fit: contain; }
   #stage.picking { cursor: crosshair; outline: 2px solid var(--s1); }
+  #camlost { position: absolute; inset: 0; display: none; align-items: center;
+             justify-content: center; text-align: center; padding: 20px;
+             background: rgba(0, 0, 0, .72); font-size: 1.3rem; line-height: 1.4; }
   .pick { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px;
           border-radius: 50%; background: var(--s1); border: 2px solid #fff; }
   .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
@@ -58,10 +61,11 @@
   .tile .unit { font-size: .95rem; font-weight: 400; color: var(--muted); margin-left: 3px; }
   .tile.hero { grid-column: 1 / -1; }
   .tile.hero .value { font-size: 4.4rem; line-height: 1.05; }
-  .edge { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+  .edge { grid-template-columns: repeat(4, 1fr); }
+  @media (max-width: 560px) { .edge { grid-template-columns: repeat(2, 1fr); } }
   .edge .tile { background: var(--raised); padding: 10px 12px; }
-  .edge .value { font-size: 1.4rem; white-space: nowrap; }
-  .edge .unit { font-size: .8rem; }
+  .edge .value { font-size: 1.5rem; white-space: nowrap; }
+  .edge .unit { font-size: .85rem; }
   .claim { margin: 12px 0 0; color: var(--muted); }
   .claim b { color: var(--text); font-weight: 600; }
 
@@ -97,11 +101,11 @@
   button:disabled { opacity: .5; cursor: default; }
 
   #events { list-style: none; margin: 0; padding: 0; max-height: 210px; overflow-y: auto; }
-  #events li { display: grid; grid-template-columns: 74px 58px 1fr auto; gap: 8px;
+  #events li { display: grid; grid-template-columns: 74px 1fr auto; gap: 8px;
                padding: 5px 0; border-bottom: 1px solid var(--border);
                font-variant-numeric: tabular-nums; }
   #events li:last-child { border-bottom: 0; }
-  #events .t, #events .who { color: var(--muted); }
+  #events .t { color: var(--muted); }
   #events li.empty { display: block; }
   #events .cap { grid-column: 1 / -1; color: var(--text); font-size: .92rem; padding-left: 82px; }
 
@@ -141,7 +145,8 @@
 <main>
   <div class="col">
     <section class="card" id="stagecard">
-      <div id="stage"><img id="video" src="/stream" alt="Live camera view with detected people outlined"></div>
+      <div id="stage"><img id="video" src="/stream" alt="Live camera view with detected people outlined">
+        <div id="camlost" role="status">Camera disconnected.<br>It reconnects by itself when plugged back in.</div></div>
       <div class="controls">
         <button id="mode-entrance" data-mode="entrance">Entrance counting</button>
         <button id="mode-count" data-mode="count">Headcount only</button>
@@ -186,10 +191,11 @@
         <div class="tile pk"><div class="label">Speed</div><div class="value"><span id="fps">–</span><span class="unit">fps</span></div></div>
         <div class="tile pk"><div class="label">AI latency</div><div class="value"><span id="infer">–</span><span class="unit">ms</span></div></div>
         <div class="tile hw pk"><div class="label">Power draw</div><div class="value"><span id="power">–</span><span class="unit">W</span></div></div>
+        <div class="tile hw"><div class="label">Temperature</div><div class="value"><span id="temp">–</span><span class="unit">°C</span></div></div>
         <div class="tile hw"><div class="label">GPU load</div><div class="value"><span id="gpu">–</span><span class="unit">%</span></div></div>
         <div class="tile hw"><div class="label">CPU load</div><div class="value"><span id="cpu">–</span><span class="unit">%</span></div></div>
-        <div class="tile hw"><div class="label">Temperature</div><div class="value"><span id="temp">–</span><span class="unit">°C</span></div></div>
         <div class="tile hw"><div class="label">Memory</div><div class="value"><span id="ram">–</span><span class="unit" id="ramunit">GB</span></div></div>
+        <div class="tile"><div class="label">Frames analysed</div><div class="value"><span id="frames">–</span></div></div>
       </div>
       <p class="claim"><b>No cloud.</b> Every frame is analysed on this board and then discarded.
         Only anonymous counts are saved — no images, no faces, no identities.
@@ -242,6 +248,10 @@ let state = null, hoverX = null, picking = false, picks = [], wasOffline = false
 const clock = ts => new Date(ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 const show = (id, v, digits = 0) => { $(id).textContent = (v === undefined || v === null) ? '–' : Number(v).toFixed(digits); };
 
+// "yolov8s-pose.engine" -> "yolov8s-pose"; "Qwen3VL-2B-Instruct-Q4_K_M" -> "Qwen3VL-2B"
+const visionName = n => (n || '').replace(/\.(engine|pt|onnx)$/, '');
+const languageName = n => (n || '').replace(/-Instruct|-Q\d\w*$/g, '');
+
 function uptime(s) {
   const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
   return h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`;
@@ -273,9 +283,15 @@ function renderTiles(s) {
     show('ram', t.ram_used_mb / 1024, 1);
     $('ramunit').textContent = `of ${(t.ram_total_mb / 1024).toFixed(1)} GB`;
   }
+  $('frames').textContent = st.frames === undefined ? '–' : Number(st.frames).toLocaleString();
   $('device').textContent = s.info.device || '';
-  $('modelinfo').textContent = `Model: ${s.info.model} (${s.info.runtime}), tracker: ${s.info.tracker}.`;
-  $('statustext').textContent = `Live · on-device · up ${uptime(s.uptime_s)}`;
+  $('modelinfo').textContent = `Vision model: ${visionName(s.info.model)} (${s.info.runtime}).` +
+    (s.vlm ? ` Language model: ${languageName(s.vlm.model)} (llama.cpp), loaded on demand.` : '');
+  const camLost = s.camera === false;
+  $('camlost').style.display = camLost ? 'flex' : 'none';
+  $('status').classList.toggle('off', camLost);
+  $('statustext').textContent = camLost ? 'Camera disconnected · reconnecting'
+                                        : `Live · on-device · up ${uptime(s.uptime_s)}`;
 }
 
 function renderControls(s) {
@@ -298,8 +314,9 @@ function renderEvents(s) {
   }
   for (const e of s.events) {
     const li = document.createElement('li');
-    const cells = [['t', clock(e.ts)], ['dir', e.dir === 'in' ? '→ In' : '← Out'],
-                   ['who', `person #${e.id}`], ['occ', `${e.occ} inside`]];
+    li.title = `track #${e.id}`;
+    const cells = [['t', clock(e.ts)], ['dir', e.dir === 'in' ? '→ Someone came in' : '← Someone left'],
+                   ['occ', `${e.occ} inside`]];
     for (const [cls, text] of cells) {
       const span = document.createElement('span');
       span.className = cls; span.textContent = text; li.append(span);
@@ -380,12 +397,13 @@ function renderChart(s) {
 }
 
 let asking = false;
+let live = null;     // the answer being streamed right now: {question, answer}
 function showAnswer(r) {
   const box = $('answer');
   box.style.display = 'block';
   box.querySelector('.q').textContent = r.question || '';
-  box.querySelector('.a').textContent = r.answer || r.error || '';
-  box.querySelector('.meta').textContent = r.answer
+  box.querySelector('.a').textContent = r.answer || r.error || (r.pending ? 'Looking at the current frame…' : '');
+  box.querySelector('.meta').textContent = (r.answer && r.seconds && !r.pending)
     ? `Answered in ${r.seconds} s by a language model running on this board.` : '';
 }
 function renderVlm(s) {
@@ -397,10 +415,11 @@ function renderVlm(s) {
   $('vlm-toggle').setAttribute('aria-pressed', on);
   $('askform').style.display = v.status === 'ready' ? '' : 'none';
   $('askbtn').disabled = asking;
-  $('askstatus').textContent = asking ? 'Looking at the current frame…' : ({
-    off: `Loads a vision-language model (${v.model}) onto this board. Takes about 30 seconds.`,
+  const name = languageName(v.model);
+  $('askstatus').textContent = asking ? (live && live.answer ? 'Answering…' : 'Looking at the current frame…') : ({
+    off: `Loads a vision-language model (${name}) onto this board. Takes about 30 seconds.`,
     loading: 'Loading the model onto the GPU… about 30 seconds.',
-    ready: `Ready · ${v.model} · runs on this board, no cloud`,
+    ready: `Ready · ${name} · runs on this board, no cloud`,
     error: `Could not start: ${v.error || 'unknown error'}`})[v.status];
   if (v.last && !asking && $('answer').style.display !== 'block') showAnswer(v.last);
 }
@@ -410,7 +429,7 @@ function renderLatest(s) {
   const cap = s.events.find(e => e.caption);            // events are newest first
   const useCap = cap && (!v.last || cap.caption_ts > v.last.ts);
   let title = 'On-board language model', text, meta = '';
-  if (asking) { text = 'Looking at the current frame…'; }
+  if (asking && live) { title = live.question; text = live.answer || 'Looking at the current frame…'; }
   else if (useCap) {
     title = cap.dir === 'in' ? 'Someone just came in' : 'Someone just left';
     text = cap.caption; meta = `${clock(cap.ts)} · described by a language model on this board`;
@@ -460,16 +479,40 @@ async function ask(question) {
   question = (question || '').trim();
   if (!question || asking) return;
   asking = true;
+  live = {question, answer: ''};
   $('question').value = question;
+  showAnswer({question, pending: true});
   if (state) { renderVlm(state); renderLatest(state); }
+  let final = null;
+  const handle = line => {          // one JSON object per line from the server
+    if (!line.trim()) return;
+    const msg = JSON.parse(line);
+    if (msg.delta) {
+      live.answer += msg.delta;
+      showAnswer({question, answer: live.answer, pending: true});
+      if (state) { renderVlm(state); renderLatest(state); }
+    } else final = msg;
+  };
   try {
-    const res = await fetch(API + '/api/ask', {method: 'POST',
+    const res = await fetch(API + '/api/ask/stream', {method: 'POST',
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question})});
-    showAnswer({question, ...(await res.json())});
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream: true});
+      let nl;
+      while ((nl = buffer.indexOf('\n')) >= 0) { handle(buffer.slice(0, nl)); buffer = buffer.slice(nl + 1); }
+    }
+    handle(buffer);
   } catch (e) {
-    showAnswer({question, error: 'The request failed.'});
+    final = final || {error: 'The request failed.'};
   }
+  if (!final) final = live.answer ? {answer: live.answer} : {error: 'The answer was cut off.'};
+  showAnswer({question, ...final});
   asking = false;
+  live = null;
   poll();
 }
 $('vlm-toggle').addEventListener('click', () =>

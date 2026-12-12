@@ -143,6 +143,7 @@ def main():
     stage_ms = {}
     seen = set()                      # track numbers seen since start / reset
     today = date.today()
+    camera_ok = True
     last_loop = last_log = last_sample = time.monotonic()
     try:
         while True:
@@ -152,9 +153,18 @@ def main():
                 if is_file:  # loop test footage forever
                     cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     continue
-                print("camera read failed, retrying...")
-                time.sleep(0.5)
+                # camera unplugged or not there yet: cap keeps trying to
+                # reopen it (and paces this loop); tell the dashboard
+                if camera_ok:
+                    camera_ok = False
+                    if dashboard:
+                        dashboard.set_camera(False)
                 continue
+            if not camera_ok:
+                camera_ok = True
+                last_loop = time.monotonic()
+                if dashboard:
+                    dashboard.set_camera(True)
 
             # settings changed from the dashboard since the last frame?
             new_settings, new_version = runtime.get()

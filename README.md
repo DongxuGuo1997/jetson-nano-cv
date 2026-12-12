@@ -69,6 +69,10 @@ With `web: true` the counter serves a dashboard at `http://<device-ip>:8080`:
   person), heatmap, trails, move the counting line by clicking two points,
   flip in/out, reset counts
 
+If the camera is unplugged (or missing at start), the counter keeps
+running, the dashboard shows "Camera disconnected", and it picks the camera
+up again when it is plugged back in.
+
 Crossing events are logged to `data/counter.db` (time, track number,
 direction — never images), so today's totals survive a restart. The
 dashboard has no login by default: anyone who can reach the port can watch
@@ -117,6 +121,10 @@ Things to know:
 - A 2B model describes scenes reasonably but makes mistakes. Treat its
   answers as a demo of on-device language+vision, not as measurements;
   the counts come from the detector.
+- Answers are streamed: the first words appear once the model has looked
+  at the image (2-4 s on the Orin Nano) and the rest follow as generated.
+  `POST /api/ask/stream` returns one JSON object per line; `POST /api/ask`
+  returns the whole answer at once.
 - **Narration:** while the model is on, each person who crosses the line
   is described in one sentence a few seconds later (`narrate: true`, or
   the "Narrate door events" switch). Captions appear in the activity log
