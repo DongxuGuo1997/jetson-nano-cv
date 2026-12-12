@@ -14,6 +14,7 @@ cache); without them llama.cpp is known to fail with NvMap errors.
 import base64
 import json
 import os
+import queue
 import subprocess
 import threading
 import time
@@ -26,6 +27,13 @@ SYSTEM_PROMPT = (
     "You are looking at one frame from a live camera. Answer the question "
     "about what is visible, briefly and factually, in one or two sentences. "
     "Describe activities and objects; never guess who a person is.")
+# Deliberately says nothing about doors or direction: a small model repeats
+# whatever the prompt presupposes ("...entering through a doorway").
+NARRATE_PROMPT = (
+    "In one short sentence, say what the main person in this image is doing "
+    "and what, if anything, they are holding. Mention only what is clearly "
+    "visible. Do not describe their face, age or gender.")
+NARRATE_MAX_TOKENS = 40
 LOAD_TIMEOUT_S = 180
 LOW_MEMORY_MB = 450      # below this, restart the model instead of answering
 MAX_QUESTION_CHARS = 300
@@ -78,7 +86,9 @@ class VLM:
         self._frame = None
         self._last_used = 0.0
         self._last = None                      # last question/answer for the dashboard
+        self._jobs = queue.Queue(maxsize=3)    # pending event narrations
         threading.Thread(target=self._watch, daemon=True).start()
+        threading.Thread(target=self._narrator, daemon=True).start()
 
     @staticmethod
     def from_config(cfg):
@@ -186,42 +196,95 @@ class VLM:
             return {"error": "Type a question first."}
         if self._status != "ready":
             return {"error": "The model is not ready yet."}
-        if not self._busy.acquire(blocking=False):
+        # a narration may be in progress; a person's question waits for it
+        if not self._busy.acquire(timeout=12):
             return {"error": "Still answering the previous question."}
         try:
-            free = _available_mb()
-            if free is not None and free < LOW_MEMORY_MB:
-                self.stop()
-                self.start()
+            if self._reload_if_low_memory():
                 return {"error": "Memory was running low, so the model is "
                                  "reloading. Ask again in about 30 seconds."}
             frame = self._frame
             if frame is None:
                 return {"error": "No camera frame yet."}
-            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-            if not ok:
-                return {"error": "Could not read the camera frame."}
-            body = {"max_tokens": self.max_tokens, "temperature": 0.2, "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": [
-                    {"type": "image_url", "image_url": {
-                        "url": "data:image/jpeg;base64," + base64.b64encode(buf).decode()}},
-                    {"type": "text", "text": question}]}]}
-            request = urllib.request.Request(
-                f"http://127.0.0.1:{self.port}/v1/chat/completions",
-                json.dumps(body).encode(), {"Content-Type": "application/json"})
-            started = time.monotonic()
             try:
-                with urllib.request.urlopen(request, timeout=90) as r:
-                    reply = json.load(r)
-                answer = reply["choices"][0]["message"]["content"].strip()
-            except (OSError, ValueError, KeyError, IndexError) as e:
-                return {"error": f"The model did not answer ({e})."}
+                answer, seconds = self._complete(frame, question, self.max_tokens)
+            except RuntimeError as e:
+                return {"error": str(e)}
             result = {"question": question, "answer": answer,
-                      "seconds": round(time.monotonic() - started, 1), "ts": time.time()}
+                      "seconds": seconds, "ts": time.time()}
             with self._lock:
                 self._last = result
-                self._last_used = time.monotonic()
             return result
         finally:
             self._busy.release()
+
+    def _reload_if_low_memory(self):
+        free = _available_mb()
+        if free is None or free >= LOW_MEMORY_MB:
+            return False
+        self.stop()
+        self.start()
+        return True
+
+    def _complete(self, image, question, max_tokens):
+        """One request to the model. Returns (text, seconds); raises
+        RuntimeError with a readable message. Caller holds self._busy."""
+        ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            raise RuntimeError("Could not read the camera frame.")
+        body = {"max_tokens": max_tokens, "temperature": 0.2, "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {
+                    "url": "data:image/jpeg;base64," + base64.b64encode(buf).decode()}},
+                {"type": "text", "text": question}]}]}
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/v1/chat/completions",
+            json.dumps(body).encode(), {"Content-Type": "application/json"})
+        started = time.monotonic()
+        try:
+            with urllib.request.urlopen(request, timeout=90) as r:
+                reply = json.load(r)
+            text = reply["choices"][0]["message"]["content"].strip()
+        except (OSError, ValueError, KeyError, IndexError) as e:
+            raise RuntimeError(f"The model did not answer ({e}).") from e
+        with self._lock:
+            self._last_used = time.monotonic()
+        return text, round(time.monotonic() - started, 1)
+
+    # --- narrating door events -------------------------------------------
+    def narrate(self, frame, box, direction, on_done):
+        """Queue a one-line description of the person in `box` (x1, y1, x2,
+        y2) who just went "in" or "out". `frame` must be the clean frame;
+        the crop is copied now; the direction is not told to the model (the
+        dashboard shows it). `on_done(text)` runs on a worker thread.
+        Returns False if the model is not ready or the queue is full."""
+        if self._status != "ready":
+            return False
+        h, w = frame.shape[:2]
+        x1, y1, x2, y2 = box
+        px, py = int((x2 - x1) * 0.2), int((y2 - y1) * 0.1)
+        x1, y1, x2, y2 = max(0, x1 - px), max(0, y1 - py), min(w, x2 + px), min(h, y2 + py)
+        crop = frame[y1:y2, x1:x2] if (x2 - x1 >= 64 and y2 - y1 >= 64) else frame
+        try:
+            self._jobs.put_nowait((crop.copy(), direction, on_done))
+        except queue.Full:
+            return False
+        return True
+
+    def _narrator(self):
+        while True:
+            crop, direction, on_done = self._jobs.get()
+            if self._status != "ready":
+                continue
+            with self._busy:
+                if self._reload_if_low_memory():
+                    continue
+                try:
+                    text, _ = self._complete(crop, NARRATE_PROMPT, NARRATE_MAX_TOKENS)
+                except RuntimeError:
+                    continue
+            try:
+                on_done(text)
+            except Exception as e:      # never let a callback kill the worker
+                print(f"[vlm] narration callback failed: {e}")

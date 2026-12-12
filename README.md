@@ -117,6 +117,13 @@ Things to know:
 - A 2B model describes scenes reasonably but makes mistakes. Treat its
   answers as a demo of on-device language+vision, not as measurements;
   the counts come from the detector.
+- **Narration:** while the model is on, each person who crosses the line
+  is described in one sentence a few seconds later (`narrate: true`, or
+  the "Narrate door events" switch). Captions appear in the activity log
+  and are kept in memory only, never written to the database.
+- **Presentation view:** the button in the header (or `/#present`) gives a
+  full-screen layout with large video and numbers and no controls. Keys:
+  D describe the scene, P privacy blur, H heatmap, S skeleton, Esc exit.
 - The model sees the clean camera frame (even when privacy blur is on in
   the dashboard), on the device only; frames are not stored.
 

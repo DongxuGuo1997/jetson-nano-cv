@@ -63,6 +63,13 @@ class Dashboard:
         with self._cond:
             self._events.appendleft(event)
 
+    def caption(self, event, text):
+        """Attach the language model's description to a logged event. Kept
+        in memory for the dashboard only; never written to the database."""
+        with self._cond:
+            event["caption"] = text
+            event["caption_ts"] = time.time()
+
     def clear(self):
         with self._cond:
             self._history.clear()
@@ -93,7 +100,7 @@ class Dashboard:
                 "uptime_s": round(time.time() - self._started),
                 "stats": dict(self._stats),
                 "history": list(self._history),
-                "events": list(self._events),
+                "events": [dict(e) for e in self._events],
                 "settings": settings,
                 "telemetry": telemetry,
                 "info": self._info,

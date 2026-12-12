@@ -3,7 +3,7 @@
 import threading
 
 MODES = ("entrance", "count")
-BOOLS = ("privacy", "heatmap", "trails", "skeleton", "swap_direction")
+BOOLS = ("privacy", "heatmap", "trails", "skeleton", "narrate", "swap_direction")
 
 
 def _valid_line(line):
@@ -32,6 +32,9 @@ class Runtime:
             "heatmap": bool(cfg.get("heatmap", False)),
             "trails": bool(cfg.get("trails", True)),
             "skeleton": bool(cfg.get("skeleton", True)),
+            "narrate": bool(cfg.get("narrate", True)),
+            # fixed at start (not changeable from the dashboard)
+            "confirm_frames": int(cfg.get("confirm_frames", 8)),
         }
 
     def get(self):

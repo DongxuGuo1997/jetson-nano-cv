@@ -90,7 +90,8 @@ def track_people(model, frame, cfg):
 
 
 def make_counter(settings, entered=0, exited=0):
-    counter = LineCounter(settings["line"], settings["swap_direction"])
+    counter = LineCounter(settings["line"], settings["swap_direction"],
+                          confirm_frames=settings.get("confirm_frames", 8))
     counter.entered, counter.exited = entered, exited
     return counter
 
@@ -194,6 +195,10 @@ def main():
                         record = store.add(tid, event, counter.occupancy)
                         if dashboard:
                             dashboard.add_event(record)
+                            if vlm is not None and settings.get("narrate", True):
+                                # frame is still clean here (overlays come later)
+                                vlm.narrate(frame, (x1, y1, x2, y2), event,
+                                            lambda text, r=record: dashboard.caption(r, text))
                         print(f"[{time.strftime('%H:%M:%S')}] #{tid} went {event} "
                               f"(occupancy {counter.occupancy})")
                 counter.next_frame()

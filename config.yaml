@@ -27,6 +27,11 @@ mode: entrance
 # move it to lie across your doorway.
 line: [[0.5, 0.05], [0.5, 0.95]]
 
+# A crossing counts once the person has stayed on the new side for this many
+# frames (8 = about a quarter second at 30 FPS). Filters out flicker at the
+# line; 1 counts immediately.
+confirm_frames: 8
+
 # If "in" and "out" come out reversed for your camera angle, flip this.
 swap_direction: false
 
@@ -60,3 +65,7 @@ web_password: ""
 #   mmproj: ~/llm/models/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf
 #   port: 8090
 #   idle_minutes: 10
+
+# With the model on, describe each person who crosses the line in one
+# sentence (shown in the dashboard's activity log; not saved to the database)
+narrate: true

@@ -21,7 +21,7 @@
   h2 { font-size: .78rem; margin: 0 0 10px; font-weight: 600; color: var(--muted);
        text-transform: uppercase; letter-spacing: .06em; }
   #device { color: var(--muted); }
-  .pill { margin-left: auto; display: inline-flex; align-items: center; gap: 7px;
+  .pill { display: inline-flex; align-items: center; gap: 7px;
           padding: 4px 11px; border: 1px solid var(--border); border-radius: 99px;
           font-size: .85rem; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--good); }
@@ -103,6 +103,29 @@
   #events li:last-child { border-bottom: 0; }
   #events .t, #events .who { color: var(--muted); }
   #events li.empty { display: block; }
+  #events .cap { grid-column: 1 / -1; color: var(--text); font-size: .92rem; padding-left: 82px; }
+
+  #present-btn { margin-left: 0; }
+  #latest, #keys { display: none; }
+  #latest .text { font-size: 1.35rem; line-height: 1.35; margin: 2px 0 6px; }
+  #latest .meta { color: var(--muted); font-size: .85rem; }
+  #keys { color: var(--muted); font-size: .8rem; text-align: center; padding: 0 0 10px; }
+
+  /* Presentation view: big video and numbers, no controls */
+  body.present header { padding-top: 12px; }
+  body.present main { grid-template-columns: minmax(0, 2.2fr) minmax(320px, 1fr); padding-bottom: 8px; }
+  body.present .controls, body.present #hint, body.present #askcard,
+  body.present #eventcard, body.present details,
+  body.present .edge .tile:not(.pk) { display: none !important; }
+  body.present #latest { display: block; }
+  body.present #keys { display: block; }
+  body.present #stagecard { padding: 0; border: 0; background: none; }
+  body.present .tile.hero .value { font-size: 7rem; }
+  body.present .tile .value { font-size: 2.4rem; }
+  body.present .tile .label { font-size: 1rem; }
+  body.present .edge { grid-template-columns: repeat(3, 1fr); }
+  body.present .edge .value { font-size: 2rem; }
+  body.present .claim { font-size: 1.05rem; }
   .empty { color: var(--muted); }
 </style>
 </head>
@@ -110,12 +133,14 @@
 <header>
   <h1>Edge AI People Counter</h1>
   <span id="device"></span>
+  <span style="margin-left:auto"></span>
+  <button id="present-btn" title="Full-screen view for presenting">Presentation view</button>
   <span class="pill" id="status"><span class="dot"></span><span id="statustext">connecting…</span></span>
 </header>
 
 <main>
   <div class="col">
-    <section class="card">
+    <section class="card" id="stagecard">
       <div id="stage"><img id="video" src="/stream" alt="Live camera view with detected people outlined"></div>
       <div class="controls">
         <button id="mode-entrance" data-mode="entrance">Entrance counting</button>
@@ -148,6 +173,8 @@
           <button data-q="Describe the scene in one sentence.">Describe the scene</button>
           <button data-q="What is the person doing?">What is the person doing?</button>
           <button data-q="What objects can you see?">What objects are there?</button>
+          <span class="sep" style="width:1px;height:20px;background:var(--border)"></span>
+          <button id="t-narrate" data-toggle="narrate" title="Describe each person who crosses the line">Narrate door events</button>
         </div>
       </div>
       <div id="answer"><div class="q"></div><div class="a"></div><div class="meta"></div></div>
@@ -156,9 +183,9 @@
     <section class="card" id="edgecard">
       <h2>Running on this device</h2>
       <div class="tiles edge">
-        <div class="tile"><div class="label">Speed</div><div class="value"><span id="fps">–</span><span class="unit">fps</span></div></div>
-        <div class="tile"><div class="label">AI latency</div><div class="value"><span id="infer">–</span><span class="unit">ms</span></div></div>
-        <div class="tile hw"><div class="label">Power draw</div><div class="value"><span id="power">–</span><span class="unit">W</span></div></div>
+        <div class="tile pk"><div class="label">Speed</div><div class="value"><span id="fps">–</span><span class="unit">fps</span></div></div>
+        <div class="tile pk"><div class="label">AI latency</div><div class="value"><span id="infer">–</span><span class="unit">ms</span></div></div>
+        <div class="tile hw pk"><div class="label">Power draw</div><div class="value"><span id="power">–</span><span class="unit">W</span></div></div>
         <div class="tile hw"><div class="label">GPU load</div><div class="value"><span id="gpu">–</span><span class="unit">%</span></div></div>
         <div class="tile hw"><div class="label">CPU load</div><div class="value"><span id="cpu">–</span><span class="unit">%</span></div></div>
         <div class="tile hw"><div class="label">Temperature</div><div class="value"><span id="temp">–</span><span class="unit">°C</span></div></div>
@@ -177,6 +204,12 @@
       <div class="tile" id="tile-out"><div class="label">Left today</div><div class="value" id="out">–</div></div>
       <div class="tile"><div class="label" id="thirdlabel">In view now</div><div class="value" id="third">–</div></div>
     </div>
+
+    <section class="card" id="latest">
+      <h2 id="latest-title">On-board language model</h2>
+      <div class="text" id="latest-text"></div>
+      <div class="meta" id="latest-meta"></div>
+    </section>
 
     <section class="card">
       <h2>Last 10 minutes</h2>
@@ -197,6 +230,7 @@
     </section>
   </div>
 </main>
+<div id="keys">D describe the scene · P privacy blur · H heatmap · S skeleton · Esc exit</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -269,6 +303,10 @@ function renderEvents(s) {
     for (const [cls, text] of cells) {
       const span = document.createElement('span');
       span.className = cls; span.textContent = text; li.append(span);
+    }
+    if (e.caption) {
+      const cap = document.createElement('span');
+      cap.className = 'cap'; cap.textContent = e.caption; li.append(cap);
     }
     ul.append(li);
   }
@@ -366,12 +404,64 @@ function renderVlm(s) {
     error: `Could not start: ${v.error || 'unknown error'}`})[v.status];
   if (v.last && !asking && $('answer').style.display !== 'block') showAnswer(v.last);
 }
+function renderLatest(s) {
+  const v = s.vlm;
+  if (!v) { $('latest').style.visibility = 'hidden'; return; }
+  const cap = s.events.find(e => e.caption);            // events are newest first
+  const useCap = cap && (!v.last || cap.caption_ts > v.last.ts);
+  let title = 'On-board language model', text, meta = '';
+  if (asking) { text = 'Looking at the current frame…'; }
+  else if (useCap) {
+    title = cap.dir === 'in' ? 'Someone just came in' : 'Someone just left';
+    text = cap.caption; meta = `${clock(cap.ts)} · described by a language model on this board`;
+  } else if (v.last) {
+    title = v.last.question; text = v.last.answer;
+    meta = `Answered in ${v.last.seconds} s on this board · no cloud`;
+  } else {
+    text = v.status === 'ready' ? 'Ready. Press D to describe the scene.'
+         : v.status === 'loading' ? 'Loading the language model…'
+         : 'Language model is off. Press D to switch it on.';
+  }
+  $('latest-title').textContent = title;
+  $('latest-text').textContent = text;
+  $('latest-meta').textContent = meta;
+}
+
+function setPresent(on) {
+  document.body.classList.toggle('present', on);
+  $('present-btn').textContent = on ? 'Exit presentation' : 'Presentation view';
+  if (on && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+  if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (state) renderChart(state);
+}
+$('present-btn').addEventListener('click', () => setPresent(!document.body.classList.contains('present')));
+document.addEventListener('fullscreenchange', () => {
+  // Esc leaves full screen; leave the presentation layout with it
+  if (!document.fullscreenElement && document.body.classList.contains('present')) setPresent(false);
+});
+document.addEventListener('keydown', e => {
+  if (!document.body.classList.contains('present') || !state || e.metaKey || e.ctrlKey || e.altKey) return;
+  const key = e.key.toLowerCase(), set = state.settings;
+  if (key === 'escape') setPresent(false);
+  else if (key === 'p') post('/api/settings', {privacy: !set.privacy});
+  else if (key === 'h') post('/api/settings', {heatmap: !set.heatmap});
+  else if (key === 's') post('/api/settings', {skeleton: !set.skeleton});
+  else if (key === 'd' && state.vlm) {
+    if (state.vlm.status === 'ready') ask('Describe the scene in one sentence.');
+    else if (state.vlm.status !== 'loading') post('/api/vlm', {on: true});
+  }
+});
+if (location.hash === '#present') {      // open straight into the layout; full screen needs a click
+  document.body.classList.add('present');
+  $('present-btn').textContent = 'Exit presentation';
+}
+
 async function ask(question) {
   question = (question || '').trim();
   if (!question || asking) return;
   asking = true;
   $('question').value = question;
-  if (state) renderVlm(state);
+  if (state) { renderVlm(state); renderLatest(state); }
   try {
     const res = await fetch(API + '/api/ask', {method: 'POST',
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question})});
@@ -394,7 +484,7 @@ async function poll() {
     state = await res.json();
     $('status').classList.remove('off');
     if (wasOffline) { $('video').src = '/stream?' + Date.now(); wasOffline = false; }
-    renderTiles(state); renderControls(state); renderEvents(state); renderChart(state); renderVlm(state);
+    renderTiles(state); renderControls(state); renderEvents(state); renderChart(state); renderVlm(state); renderLatest(state);
   } catch (e) {
     wasOffline = true;
     $('status').classList.add('off');
