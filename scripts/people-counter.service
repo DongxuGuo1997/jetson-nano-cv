@@ -1,0 +1,23 @@
+# systemd *user* service: starts the counter at boot and restarts it if it
+# crashes or the camera is unplugged. No sudo needed. Install on the Jetson:
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp scripts/people-counter.service ~/.config/systemd/user/
+#   loginctl enable-linger "$USER"        # run at boot, without logging in
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now people-counter
+#
+# Logs:    journalctl --user -u people-counter -f
+# Restart: systemctl --user restart people-counter
+[Unit]
+Description=Edge AI people counter (jetson-nano-cv)
+
+[Service]
+WorkingDirectory=%h/projects/jetson-nano-cv
+ExecStart=%h/projects/jetson-nano-cv/.venv/bin/python -m src.app --headless
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
