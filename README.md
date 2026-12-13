@@ -174,6 +174,52 @@ power mode (`sudo nvpmodel -m 0`) for best throughput.
 With `--headless` there is no video window — watch the live stream and
 stats from any browser on the office network at `http://<jetson-ip>:8080`.
 
+### Starting and stopping it by command
+
+`scripts/people-counter.service` runs the counter in the background as a
+systemd *user* service: it keeps running after you log out and restarts if
+it crashes. No sudo needed. The file expects the repo at
+`~/projects/jetson-nano-cv` with its virtualenv in `.venv`; edit the two
+paths in it if yours differ.
+
+Install it once, on the Jetson:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp scripts/people-counter.service ~/.config/systemd/user/
+loginctl enable-linger "$USER"    # lets it keep running when nobody is logged in
+systemctl --user daemon-reload
+```
+
+Then:
+
+```bash
+systemctl --user start people-counter       # start
+systemctl --user stop people-counter        # stop
+systemctl --user restart people-counter     # restart, e.g. after editing config.yaml
+systemctl --user is-active people-counter   # running? prints active or inactive
+journalctl --user -u people-counter -f      # follow the log
+```
+
+The same commands work from another computer over SSH:
+
+```bash
+ssh <user>@<jetson-ip> 'systemctl --user start people-counter'
+ssh <user>@<jetson-ip> 'systemctl --user stop people-counter'
+```
+
+The dashboard answers a few seconds after `start`. Allow about half a
+minute for the video to appear, and about a minute if the board has just
+booted, while the model loads.
+
+Installed this way the counter does not start at boot; you start it when
+you want it. To change that:
+
+```bash
+systemctl --user enable people-counter      # start at every boot
+systemctl --user disable people-counter     # back to starting it by hand
+```
+
 ## 3. Configuration
 
 Everything lives in `config.yaml`:
@@ -205,7 +251,7 @@ src/app.py       main loop: capture → track → count → annotate → display
 src/capture.py   camera/video-file handling (forces MJPG on Logitech cams)
 src/counter.py   line-crossing counter (side-of-line sign flips per track)
 src/web.py       Flask dashboard: MJPEG stream + /stats JSON
-scripts/         camera probe + TensorRT export helpers
+scripts/         camera probe, TensorRT export, systemd service file
 ```
 
 ## Ideas for next steps

@@ -1,15 +1,18 @@
-# systemd *user* service: starts the counter at boot and restarts it if it
-# crashes. (A missing or unplugged camera does not need a restart: the app
-# keeps running and reconnects by itself.) No sudo needed. Install on the Jetson:
+# systemd *user* service: runs the counter in the background and restarts it
+# if it crashes. (A missing or unplugged camera does not need a restart: the
+# app keeps running and reconnects by itself.) No sudo needed. Install on the
+# Jetson:
 #
 #   mkdir -p ~/.config/systemd/user
 #   cp scripts/people-counter.service ~/.config/systemd/user/
-#   loginctl enable-linger "$USER"        # run at boot, without logging in
+#   loginctl enable-linger "$USER"        # keep running when nobody is logged in
 #   systemctl --user daemon-reload
-#   systemctl --user enable --now people-counter
 #
-# Logs:    journalctl --user -u people-counter -f
+# Start:   systemctl --user start people-counter
+# Stop:    systemctl --user stop people-counter
 # Restart: systemctl --user restart people-counter
+# Logs:    journalctl --user -u people-counter -f
+# At boot: systemctl --user enable people-counter   (disable to undo)
 [Unit]
 Description=Edge AI people counter (jetson-nano-cv)
 
