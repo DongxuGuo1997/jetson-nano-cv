@@ -42,6 +42,13 @@
              background: rgba(0, 0, 0, .72); font-size: 1.3rem; line-height: 1.4; }
   .pick { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px;
           border-radius: 50%; background: var(--s1); border: 2px solid #fff; }
+  #alerts { position: absolute; left: 10px; right: 10px; top: 10px; display: flex;
+            flex-direction: column; gap: 6px; align-items: flex-start;
+            line-height: 1.3; pointer-events: none; }
+  .alert { background: rgba(26, 6, 6, .86); border: 2px solid var(--critical);
+           border-radius: 8px; padding: 6px 12px; font-size: 1.05rem; font-weight: 600; }
+  .alert::before { content: "⚠ "; }
+  body.present .alert { font-size: 1.5rem; padding: 8px 16px; }
   .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
   .controls .sep { width: 1px; height: 24px; background: var(--border); margin: 0 4px; }
   button { font: inherit; color: var(--text); background: var(--raised);
@@ -61,6 +68,7 @@
   .tile .unit { font-size: .95rem; font-weight: 400; color: var(--muted); margin-left: 3px; }
   .tile.hero { grid-column: 1 / -1; }
   .tile.hero .value { font-size: 4.4rem; line-height: 1.05; }
+  .tile.hero .unit { font-size: 1.3rem; margin-left: 10px; }
   .edge { grid-template-columns: repeat(4, 1fr); }
   @media (max-width: 560px) { .edge { grid-template-columns: repeat(2, 1fr); } }
   .edge .tile { background: var(--raised); padding: 10px 12px; }
@@ -93,6 +101,7 @@
   #askcard .chips button { font-size: .85rem; padding: 4px 10px; border-radius: 99px; }
   #vlm-toggle[aria-pressed="true"]::before { content: ""; }
   #askstatus { color: var(--muted); }
+  #rulestatus { color: var(--muted); font-size: .9rem; margin-top: 6px; min-height: 1.3em; }
   #answer { margin-top: 12px; padding: 10px 12px; background: var(--raised);
             border-radius: 8px; display: none; }
   #answer .q { color: var(--muted); font-size: .9rem; }
@@ -107,6 +116,7 @@
   #events li:last-child { border-bottom: 0; }
   #events .t { color: var(--muted); }
   #events li.empty { display: block; }
+  #events li.warn .dir { font-weight: 600; }
   #events .cap { grid-column: 1 / -1; color: var(--text); font-size: .92rem; padding-left: 82px; }
 
   #present-btn { margin-left: 0; }
@@ -125,6 +135,7 @@
   body.present #keys { display: block; }
   body.present #stagecard { padding: 0; border: 0; background: none; }
   body.present .tile.hero .value { font-size: 7rem; }
+  body.present .tile.hero .unit { font-size: 1.8rem; }
   body.present .tile .value { font-size: 2.4rem; }
   body.present .tile .label { font-size: 1rem; }
   body.present .edge { grid-template-columns: repeat(3, 1fr); }
@@ -146,6 +157,7 @@
   <div class="col">
     <section class="card" id="stagecard">
       <div id="stage"><canvas id="video" width="1280" height="720" role="img" aria-label="Live camera view with detected people outlined"></canvas>
+        <div id="alerts"></div>
         <div id="camlost" role="status">Camera disconnected.<br>It reconnects by itself when plugged back in.</div></div>
       <div class="controls">
         <button id="mode-entrance" data-mode="entrance">Entrance counting</button>
@@ -155,6 +167,10 @@
         <button id="t-heatmap" data-toggle="heatmap">Heatmap</button>
         <button id="t-trails" data-toggle="trails">Trails</button>
         <button id="t-skeleton" data-toggle="skeleton" style="display:none">Skeleton</button>
+        <button id="t-hands" data-toggle="hands" style="display:none" title="Count the raised hands in view">Show of hands</button>
+        <span class="sep"></span>
+        <button id="t-zone" data-toggle="zone_on" title="Alert while someone stands in a marked area">Restricted zone</button>
+        <button id="pickzone">Draw zone</button>
         <span class="sep"></span>
         <button id="pickline">Move counting line</button>
         <button id="swap">Flip in/out</button>
@@ -179,8 +195,13 @@
           <button data-q="What is the person doing?">What is the person doing?</button>
           <button data-q="What objects can you see?">What objects are there?</button>
           <span class="sep" style="width:1px;height:20px;background:var(--border)"></span>
-          <button id="t-narrate" data-toggle="narrate" title="Describe each person who crosses the line">Narrate door events</button>
+          <button id="t-narrate" data-toggle="narrate" title="Describe each person who crosses the line or enters the zone">Narrate door events</button>
         </div>
+        <div class="row" style="margin-top:12px">
+          <input id="rule" type="text" maxlength="120" placeholder="Alert me when… for example: someone is holding a cup" aria-label="Alert rule in plain English">
+          <button id="rulebtn">Watch</button>
+        </div>
+        <div id="rulestatus"></div>
       </div>
       <div id="answer"><div class="q"></div><div class="a"></div><div class="meta"></div></div>
     </section>
@@ -205,7 +226,8 @@
 
   <div class="col">
     <div class="tiles">
-      <div class="tile hero"><div class="label" id="herolabel">People inside now</div><div class="value" id="hero">–</div></div>
+      <div class="tile hero" id="tile-hands" style="display:none"><div class="label">Hands raised</div><div class="value"><span id="hands">–</span><span class="unit" id="handsof"></span></div></div>
+      <div class="tile hero" id="tile-hero"><div class="label" id="herolabel">People inside now</div><div class="value" id="hero">–</div></div>
       <div class="tile" id="tile-in"><div class="label">Entered today</div><div class="value" id="in">–</div></div>
       <div class="tile" id="tile-out"><div class="label">Left today</div><div class="value" id="out">–</div></div>
       <div class="tile"><div class="label" id="thirdlabel">In view now</div><div class="value" id="third">–</div></div>
@@ -231,19 +253,20 @@
     </section>
 
     <section class="card" id="eventcard">
-      <h2>Door activity today</h2>
-      <ul id="events"><li class="empty">Nobody has crossed the line yet.</li></ul>
+      <h2>Activity today</h2>
+      <ul id="events"><li class="empty">Nothing has happened yet.</li></ul>
     </section>
   </div>
 </main>
-<div id="keys">D describe the scene · P privacy blur · H heatmap · S skeleton · Esc exit</div>
+<div id="keys">D describe the scene · V show of hands · Z restricted zone · P privacy blur · H heatmap · S skeleton · Esc exit</div>
 
 <script>
 const $ = id => document.getElementById(id);
 const WINDOW_S = 600;
 // absolute URLs: a relative fetch fails if the page was opened as user:pass@host
 const API = location.origin;
-let state = null, hoverX = null, picking = false, picks = [];
+let state = null, hoverX = null, picks = [];
+let picking = null;     // 'line' or 'zone' while its points are being clicked on the video
 
 const clock = ts => new Date(ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 const show = (id, v, digits = 0) => { $(id).textContent = (v === undefined || v === null) ? '–' : Number(v).toFixed(digits); };
@@ -273,7 +296,13 @@ function renderTiles(s) {
   show('in', st.in); show('out', st.out);
   $('thirdlabel').textContent = entrance ? 'In view now' : 'People tracked this session';
   show('third', entrance ? st.people : st.seen);
-  $('eventcard').style.display = entrance ? '' : 'none';
+  // show of hands takes the big tile's place while it is on
+  const handsOn = !!s.settings.hands && st.hands !== undefined;
+  $('tile-hands').style.display = handsOn ? '' : 'none';
+  $('tile-hero').style.display = handsOn ? 'none' : '';
+  if (handsOn) { show('hands', st.hands); $('handsof').textContent = `of ${st.people} in view`; }
+  const watching = s.vlm && s.vlm.watch;
+  $('eventcard').style.display = (entrance || s.events.length || s.settings.zone_on || watching) ? '' : 'none';
 
   show('fps', st.fps); show('infer', st.infer_ms);
   const t = s.telemetry, hasHw = Object.keys(t).length > 0;
@@ -298,10 +327,37 @@ function renderControls(s) {
   const set = s.settings;
   document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === set.mode));
   document.querySelectorAll('[data-toggle]').forEach(b => b.setAttribute('aria-pressed', !!set[b.dataset.toggle]));
-  $('t-skeleton').style.display = s.info.pose ? '' : 'none';
+  $('t-skeleton').style.display = $('t-hands').style.display = s.info.pose ? '' : 'none';
   const entrance = set.mode === 'entrance';
   $('pickline').disabled = $('swap').disabled = !entrance;
   $('pickline').style.opacity = $('swap').style.opacity = entrance ? 1 : .45;
+}
+
+// one line of the activity log per kind of event: [what happened, detail]
+const EVENT_TEXT = {
+  in: e => ['→ Someone came in', `${e.occ} inside`],
+  out: e => ['← Someone left', `${e.occ} inside`],
+  zone_in: e => ['⚠ Someone entered the restricted zone', ''],
+  zone_out: e => ['Someone left the restricted zone', `after ${e.dwell} s`],
+  alert: e => [`⚠ Alert: ${e.text}`, ''],
+};
+const CAPTION_TITLE = {in: 'Someone just came in', out: 'Someone just left',
+                       zone_in: 'Someone entered the restricted zone'};
+
+// Alerts shown on top of the video: someone in the restricted zone, or the
+// language model's watch rule being true.
+function renderAlerts(s) {
+  const lines = [], zone = s.stats.zone, watch = s.vlm && s.vlm.watch;
+  if (s.settings.zone_on && zone && zone.inside > 0 && s.camera !== false)
+    lines.push(`Restricted zone · ${zone.inside} ${zone.inside === 1 ? 'person' : 'people'} inside · ${zone.longest_s} s`);
+  if (watch && watch.active) lines.push(`Alert · ${watch.rule}`);
+  const box = $('alerts');
+  while (box.children.length > lines.length) box.lastChild.remove();
+  lines.forEach((text, i) => {
+    let el = box.children[i];
+    if (!el) { el = document.createElement('div'); el.className = 'alert'; box.append(el); }
+    if (el.textContent !== text) el.textContent = text;
+  });
 }
 
 function renderEvents(s) {
@@ -309,14 +365,15 @@ function renderEvents(s) {
   ul.replaceChildren();
   if (!s.events.length) {
     const li = document.createElement('li');
-    li.className = 'empty'; li.textContent = 'Nobody has crossed the line yet.';
+    li.className = 'empty'; li.textContent = 'Nothing has happened yet.';
     ul.append(li); return;
   }
   for (const e of s.events) {
     const li = document.createElement('li');
-    li.title = `track #${e.id}`;
-    const cells = [['t', clock(e.ts)], ['dir', e.dir === 'in' ? '→ Someone came in' : '← Someone left'],
-                   ['occ', `${e.occ} inside`]];
+    if (e.id !== null && e.id !== undefined) li.title = `track #${e.id}`;
+    const [what, detail] = EVENT_TEXT[e.dir] ? EVENT_TEXT[e.dir](e) : [e.dir, ''];
+    if (what.startsWith('⚠')) li.className = 'warn';
+    const cells = [['t', clock(e.ts)], ['dir', what], ['occ', detail]];
     for (const [cls, text] of cells) {
       const span = document.createElement('span');
       span.className = cls; span.textContent = text; li.append(span);
@@ -422,6 +479,15 @@ function renderVlm(s) {
     ready: `Ready · ${name} · runs on this board, no cloud`,
     error: `Could not start: ${v.error || 'unknown error'}`})[v.status];
   if (v.last && !asking && $('answer').style.display !== 'block') showAnswer(v.last);
+
+  const w = v.watch;
+  $('rulebtn').textContent = w ? 'Stop watching' : 'Watch';
+  $('rule').disabled = !!w;
+  if (w) $('rule').value = w.rule;
+  $('rulestatus').textContent = !w ? ''
+    : w.active ? `⚠ True right now (since ${clock(w.since)}). Checked ${w.checks} times.`
+    : w.checked ? `Watching · checked ${Math.max(0, Math.round(s.now - w.checked))} s ago: ${w.answer} · ${w.checks} checks, about ${w.seconds} s each`
+    : 'Watching · first check in a moment…';
 }
 function renderLatest(s) {
   const v = s.vlm;
@@ -429,9 +495,13 @@ function renderLatest(s) {
   const cap = s.events.find(e => e.caption);            // events are newest first
   const useCap = cap && (!v.last || cap.caption_ts > v.last.ts);
   let title = 'On-board language model', text, meta = '';
+  const w = v.watch;
   if (asking && live) { title = live.question; text = live.answer || 'Looking at the current frame…'; }
-  else if (useCap) {
-    title = cap.dir === 'in' ? 'Someone just came in' : 'Someone just left';
+  else if (w && w.active) {
+    title = '⚠ Alert'; text = w.rule;
+    meta = `Seen at ${clock(w.since)} by the language model on this board · no cloud`;
+  } else if (useCap) {
+    title = CAPTION_TITLE[cap.dir] || 'Just now';
     text = cap.caption; meta = `${clock(cap.ts)} · described by a language model on this board`;
   } else if (v.last) {
     title = v.last.question; text = v.last.answer;
@@ -441,6 +511,7 @@ function renderLatest(s) {
          : v.status === 'loading' ? 'Loading the language model…'
          : 'Language model is off. Press D to switch it on.';
   }
+  if (w && !w.active) meta += (meta ? ' · ' : '') + `Watching for: ${w.rule}`;
   $('latest-title').textContent = title;
   $('latest-text').textContent = text;
   $('latest-meta').textContent = meta;
@@ -465,6 +536,8 @@ document.addEventListener('keydown', e => {
   else if (key === 'p') post('/api/settings', {privacy: !set.privacy});
   else if (key === 'h') post('/api/settings', {heatmap: !set.heatmap});
   else if (key === 's') post('/api/settings', {skeleton: !set.skeleton});
+  else if (key === 'v' && state.info.pose) post('/api/settings', {hands: !set.hands});
+  else if (key === 'z') post('/api/settings', {zone_on: !set.zone_on});
   else if (key === 'd' && state.vlm) {
     if (state.vlm.status === 'ready') ask('Describe the scene in one sentence.');
     else if (state.vlm.status !== 'loading') post('/api/vlm', {on: true});
@@ -520,6 +593,13 @@ $('vlm-toggle').addEventListener('click', () =>
 $('askbtn').addEventListener('click', () => ask($('question').value));
 $('question').addEventListener('keydown', e => { if (e.key === 'Enter') ask($('question').value); });
 document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => ask(b.dataset.q)));
+function toggleRule() {
+  const watching = state && state.vlm && state.vlm.watch;
+  if (watching) post('/api/watch', {rule: ''});
+  else if ($('rule').value.trim()) post('/api/watch', {rule: $('rule').value});
+}
+$('rulebtn').addEventListener('click', toggleRule);
+$('rule').addEventListener('keydown', e => { if (e.key === 'Enter') toggleRule(); });
 
 // Live video. The Jetson sends one continuous stream of JPEG frames (/video):
 // for each frame a 4-byte length, then the JPEG. The page reads the stream,
@@ -599,7 +679,7 @@ async function poll() {
     const res = await fetch(API + '/api/state', {cache: 'no-store'});
     state = await res.json();
     $('status').classList.remove('off');
-    renderTiles(state); renderControls(state); renderEvents(state); renderChart(state); renderVlm(state); renderLatest(state);
+    renderTiles(state); renderControls(state); renderAlerts(state); renderEvents(state); renderChart(state); renderVlm(state); renderLatest(state);
   } catch (e) {
     $('status').classList.add('off');
     $('statustext').textContent = 'Offline — counter not reachable';
@@ -615,18 +695,32 @@ $('reset').addEventListener('click', () => {
   if (confirm("Reset today's counts, chart and heatmap to zero?")) post('/api/reset');
 });
 
+// Placing things on the video by clicking: the counting line (2 points) or
+// the restricted zone (4 corners).
+const PICK = {
+  line: {points: 2,
+         hint: 'Click the two ends of the new counting line on the video (Esc to cancel).',
+         done: pts => { post('/api/settings', {line: pts}); return 'Counting line moved. The arrow points to the side that counts as “in”.'; }},
+  zone: {points: 4,
+         hint: 'Click the four corners of the restricted zone on the video (Esc to cancel). Someone is inside when their feet are.',
+         done: pts => { post('/api/settings', {zone: pts, zone_on: true}); return 'Restricted zone set. It turns solid red while someone stands in it.'; }},
+};
 function stopPicking(message) {
-  picking = false; picks = [];
+  picking = null; picks = [];
   $('stage').classList.remove('picking');
   document.querySelectorAll('.pick').forEach(el => el.remove());
   $('hint').textContent = message || '';
 }
-$('pickline').addEventListener('click', () => {
-  if (picking) return stopPicking();
-  picking = true;
+function startPicking(kind) {
+  const again = picking === kind;
+  stopPicking();
+  if (again) return;                   // the same button again cancels
+  picking = kind;
   $('stage').classList.add('picking');
-  $('hint').textContent = 'Click the two ends of the new counting line on the video (Esc to cancel).';
-});
+  $('hint').textContent = PICK[kind].hint;
+}
+$('pickline').addEventListener('click', () => startPicking('line'));
+$('pickzone').addEventListener('click', () => startPicking('zone'));
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && picking) stopPicking(); });
 $('stage').addEventListener('click', e => {
   if (!picking) return;
@@ -637,10 +731,10 @@ $('stage').addEventListener('click', e => {
   const dot = document.createElement('span');
   dot.className = 'pick'; dot.style.left = px * 100 + '%'; dot.style.top = py * 100 + '%';
   $('stage').append(dot);
-  if (picks.length === 2) {
-    const line = picks;
-    stopPicking('Counting line moved. The arrow points to the side that counts as “in”.');
-    post('/api/settings', {line});
+  if (picks.length === PICK[picking].points) {
+    const done = PICK[picking].done, pts = picks;
+    stopPicking();
+    $('hint').textContent = done(pts);
   }
 });
 

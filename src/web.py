@@ -67,6 +67,8 @@ class Dashboard:
             self._camera = bool(connected)
             if not connected and self._stats:
                 self._stats.update(people=0, fps=0.0)
+                self._stats.pop("zone", None)       # nobody can be seen in it
+                self._stats.pop("hands", None)
 
     def sample(self, people, occupancy):
         with self._cond:
@@ -208,7 +210,18 @@ class Dashboard:
             if (request.get_json(silent=True) or {}).get("on"):
                 self._vlm.start()
             else:
+                self._vlm.set_rule(None)
                 self._vlm.stop()
+            return as_json(self._vlm.state())
+
+        @app.route("/api/watch", methods=["POST"])
+        def watch():
+            """Set the plain-English rule the language model keeps checking
+            the picture against, e.g. {"rule": "someone is holding a cup"}.
+            An empty rule stops the watching."""
+            if self._vlm is None:
+                return as_json({"error": "no vision-language model is configured"}, 409)
+            self._vlm.set_rule((request.get_json(silent=True) or {}).get("rule"))
             return as_json(self._vlm.state())
 
         @app.route("/api/ask/stream", methods=["POST"])

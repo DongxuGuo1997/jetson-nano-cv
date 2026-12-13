@@ -28,12 +28,24 @@ SYSTEM_PROMPT = (
     "about what is visible, briefly and factually, in one or two sentences. "
     "Describe activities and objects; never guess who a person is.")
 # Deliberately says nothing about doors or direction: a small model repeats
-# whatever the prompt presupposes ("...entering through a doorway").
+# whatever the prompt presupposes ("...entering through a doorway"). The
+# fixed opening words are there because the model otherwise ignores the
+# request not to state gender ("A woman is...").
 NARRATE_PROMPT = (
-    "In one short sentence, say what the main person in this image is doing "
-    "and what, if anything, they are holding. Mention only what is clearly "
-    "visible. Do not describe their face, age or gender.")
+    'In one short sentence that begins with the words "The person", say what '
+    "the main person in this image is doing and what, if anything, they are "
+    "holding. Mention only what is clearly visible. Never mention their "
+    "face, age or gender; call them only \"the person\" or \"they\".")
 NARRATE_MAX_TOKENS = 40
+# Watch rule: the model is asked the same yes/no question about the picture
+# over and over. A reduced frame keeps each check to well under a second on
+# the Orin Nano (a full frame takes about 2.5 s).
+WATCH_SYSTEM_PROMPT = "You monitor a live camera. Reply with exactly one word: yes or no."
+WATCH_WIDTH = 640
+WATCH_PAUSE_S = 2.0      # between checks: questions and narrations get a turn,
+                         # and the counter keeps most of the GPU
+WATCH_REFIRE_S = 15      # the same rule is logged at most this often
+MAX_RULE_CHARS = 120
 LOAD_TIMEOUT_S = 180
 LOW_MEMORY_MB = 450      # below this, restart the model instead of answering
 MAX_QUESTION_CHARS = 300
@@ -87,8 +99,11 @@ class VLM:
         self._last_used = 0.0
         self._last = None                      # last question/answer for the dashboard
         self._jobs = queue.Queue(maxsize=3)    # pending event narrations
+        self._rule = None                      # the watch rule and its latest result
+        self.on_alert = None                   # called with the rule text when it turns true
         threading.Thread(target=self._watch, daemon=True).start()
         threading.Thread(target=self._narrator, daemon=True).start()
+        threading.Thread(target=self._rule_watcher, daemon=True).start()
 
     @staticmethod
     def from_config(cfg):
@@ -114,7 +129,8 @@ class VLM:
     def state(self):
         with self._lock:
             return {"status": self._status, "error": self._error,
-                    "model": self.name, "last": self._last}
+                    "model": self.name, "last": self._last,
+                    "watch": dict(self._rule) if self._rule else None}
 
     def start(self):
         with self._lock:
@@ -268,22 +284,24 @@ class VLM:
         self.start()
         return True
 
-    def _complete(self, image, question, max_tokens):
+    def _complete(self, image, question, max_tokens, **options):
         """One request to the model. Returns (text, seconds); raises
         RuntimeError with a readable message. Caller holds self._busy."""
         started = time.monotonic()
-        text = "".join(self._request(image, question, max_tokens, stream=False)).strip()
+        text = "".join(self._request(image, question, max_tokens, stream=False,
+                                     **options)).strip()
         return text, round(time.monotonic() - started, 1)
 
-    def _request(self, image, question, max_tokens, stream):
+    def _request(self, image, question, max_tokens, stream,
+                 system=SYSTEM_PROMPT, temperature=0.2):
         """Send one image+question to llama-server and yield the reply text:
         in pieces as they are generated if `stream`, else in one piece.
         Raises RuntimeError with a readable message. Caller holds self._busy."""
         ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
         if not ok:
             raise RuntimeError("Could not read the camera frame.")
-        body = {"max_tokens": max_tokens, "temperature": 0.2, "stream": stream, "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+        body = {"max_tokens": max_tokens, "temperature": temperature, "stream": stream, "messages": [
+            {"role": "system", "content": system},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {
                     "url": "data:image/jpeg;base64," + base64.b64encode(buf).decode()}},
@@ -349,3 +367,70 @@ class VLM:
                 on_done(text)
             except Exception as e:      # never let a callback kill the worker
                 print(f"[vlm] narration callback failed: {e}")
+
+    # --- watching for a plain-English rule ---------------------------------
+    def set_rule(self, rule):
+        """Keep checking the picture against `rule`, a statement in plain
+        English such as "someone is holding a cup". While it is true the
+        dashboard shows an alert; `on_alert` is called when it turns true.
+        An empty rule stops the watching. The model stays loaded for as
+        long as a rule is set."""
+        rule = " ".join(str(rule or "").split())[:MAX_RULE_CHARS]
+        with self._lock:
+            self._rule = {"rule": rule, "active": False, "since": None,
+                          "answer": None, "checked": None, "seconds": None,
+                          "checks": 0} if rule else None
+
+    def _rule_watcher(self):
+        current, misses, last_fired = None, 0, 0.0
+        while True:
+            time.sleep(WATCH_PAUSE_S)
+            with self._lock:
+                watch = self._rule
+            if watch is not current:                     # a new rule starts afresh
+                current, misses, last_fired = watch, 0, 0.0
+            frame = self._frame
+            if (watch is None or frame is None or self._status != "ready"
+                    or not self._jobs.empty()):          # narrations go first
+                continue
+            if not self._busy.acquire(timeout=0.2):      # so do people's questions
+                continue
+            try:
+                if self._reload_if_low_memory():
+                    continue
+                h, w = frame.shape[:2]
+                if w > WATCH_WIDTH:
+                    frame = cv2.resize(frame, (WATCH_WIDTH, round(h * WATCH_WIDTH / w)),
+                                       interpolation=cv2.INTER_AREA)
+                question = (f'Is this true in the image right now: "{watch["rule"]}"? '
+                            "Answer yes or no.")
+                try:
+                    text, seconds = self._complete(frame, question, 3,
+                                                   system=WATCH_SYSTEM_PROMPT, temperature=0)
+                except RuntimeError:
+                    continue
+            finally:
+                self._busy.release()
+            word = text.lower().lstrip(" \"'")
+            answer = "yes" if word.startswith("yes") else "no" if word.startswith("no") else "unclear"
+            fire = False
+            with self._lock:
+                if self._rule is not watch:              # changed or cleared meanwhile
+                    continue
+                watch.update(answer=answer, checked=time.time(), seconds=seconds,
+                             checks=watch["checks"] + 1)
+                if answer == "yes":
+                    misses = 0
+                    if not watch["active"]:
+                        watch["active"], watch["since"] = True, time.time()
+                        fire = time.monotonic() - last_fired >= WATCH_REFIRE_S
+                elif watch["active"]:
+                    misses += 1
+                    if misses >= 2:                      # one stray "no" does not end it
+                        watch["active"], watch["since"] = False, None
+            if fire and self.on_alert:
+                last_fired = time.monotonic()
+                try:
+                    self.on_alert(watch["rule"])
+                except Exception as e:      # never let a callback kill the watcher
+                    print(f"[vlm] alert callback failed: {e}")

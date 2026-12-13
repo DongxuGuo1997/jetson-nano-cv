@@ -62,12 +62,22 @@ On the Jetson none of this applies — the camera is just `source: 0`.
 With `web: true` the counter serves a dashboard at `http://<device-ip>:8080`:
 
 - live video with tracked people, their trails and the counting line
-- occupancy, in/out totals for today, a 10-minute chart and a door-activity log
+- occupancy, in/out totals for today, a 10-minute chart and an activity log
 - device panel (on a Jetson): frame rate, AI latency, power draw, GPU/CPU load,
   temperature and memory, read from `tegrastats`
 - live controls: entrance/headcount mode, privacy blur (pixelates every
   person), heatmap, trails, move the counting line by clicking two points,
   flip in/out, reset counts
+- **Show of hands** (pose models only): counts the people in view with a
+  hand raised, "3 of 7 in view", for a quick vote in a meeting. A hand
+  counts when the wrist is above the nose (or, seen from behind, well
+  above the shoulders) for a few frames in a row.
+- **Restricted zone**: click **Draw zone** and then four corners on the
+  video. While someone stands in the zone it turns solid red, the video
+  shows an alert with how long they have been there, and entering and
+  leaving are written to the activity log. A person is inside when the
+  bottom-centre of their box (their feet) is inside the outline, so draw
+  the zone on the floor. Zone events are kept in memory only.
 
 If the camera is unplugged (or missing at start), the counter keeps
 running, the dashboard shows "Camera disconnected", and it picks the camera
@@ -126,12 +136,24 @@ Things to know:
   `POST /api/ask/stream` returns one JSON object per line; `POST /api/ask`
   returns the whole answer at once.
 - **Narration:** while the model is on, each person who crosses the line
-  is described in one sentence a few seconds later (`narrate: true`, or
+  or steps into the restricted zone is described in one sentence a few
+  seconds later (`narrate: true`, or
   the "Narrate door events" switch). Captions appear in the activity log
   and are kept in memory only, never written to the database.
+- **Alert rules in plain English:** type a statement next to "Alert me
+  when…", for example "someone is holding a cup", and press Watch. The
+  model is asked whether it is true about every two to three seconds,
+  on a reduced-size frame (about 0.6 s per check on the Orin Nano). When the
+  answer turns to yes, an alert appears on the video and in the activity
+  log. One rule at a time. While a rule is set the model stays loaded, and
+  the video frame rate dips during each check. A small model answers such
+  questions wrongly now and then, more often for small or dark objects, so
+  use it to show the idea, not as a safety system.
+  `POST /api/watch {"rule": "..."}` sets a rule; an empty rule clears it.
 - **Presentation view:** the button in the header (or `/#present`) gives a
   full-screen layout with large video and numbers and no controls. Keys:
-  D describe the scene, P privacy blur, H heatmap, S skeleton, Esc exit.
+  D describe the scene, V show of hands, Z restricted zone, P privacy blur,
+  H heatmap, S skeleton, Esc exit.
 - The model sees the clean camera frame (even when privacy blur is on in
   the dashboard), on the device only; frames are not stored.
 
@@ -231,6 +253,8 @@ Everything lives in `config.yaml`:
 | `mode` | `count` or `entrance` |
 | `line` | counting line, `[[x1, y1], [x2, y2]]` in 0..1 coords |
 | `swap_direction` | flip if in/out are reversed for your camera angle |
+| `hands` | start with show of hands on (pose models only) |
+| `zone` / `zone_on` | restricted zone corners, `[[x, y], ...]` in 0..1 coords, and whether it starts switched on |
 | `conf` / `imgsz` | detection confidence threshold / inference size |
 | `headless` | disable the local video window |
 | `web` / `web_port` | browser dashboard (live video, controls, JSON `/stats`; MJPEG video for other tools at `/stream`) |
@@ -250,6 +274,9 @@ line to override the config for a single run.
 src/app.py       main loop: capture → track → count → annotate → display/serve
 src/capture.py   camera/video-file handling (forces MJPG on Logitech cams)
 src/counter.py   line-crossing counter (side-of-line sign flips per track)
+src/hands.py     show of hands: raised-hand detection from pose joints
+src/zone.py      restricted zone: who is inside, and for how long
+src/vlm.py       "Ask the camera": questions, narration and alert rules via llama.cpp
 src/web.py       Flask dashboard: MJPEG stream + /stats JSON
 scripts/         camera probe, TensorRT export, systemd service file
 ```

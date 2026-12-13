@@ -10,6 +10,8 @@ TRACK_COLORS = [(237, 140, 51), (36, 102, 231), (136, 168, 0), (5, 142, 210),
                 (139, 77, 226), (35, 172, 10), (239, 135, 152)]
 WHITE = (240, 240, 240)
 LINE = (60, 220, 240)
+ZONE = (61, 60, 220)      # the dashboard's alert red
+HAND = (35, 172, 10)      # the dashboard's "good" green
 
 # COCO 17-joint skeleton: pairs of joint indices to connect
 LIMBS = [(5, 6), (5, 7), (7, 9), (6, 8), (8, 10), (5, 11), (6, 12), (11, 12),
@@ -57,7 +59,11 @@ class Overlay:
                 del self._seen[tid]
                 self._trails.pop(tid, None)
 
-    def render(self, frame, people, settings, counter=None, keypoints=None):
+    def render(self, frame, people, settings, counter=None, keypoints=None,
+               raised=None, zone=None, now=0.0):
+        """Draw everything on `frame`. `raised` is HandCounter.update()'s
+        result for these people (or None when show of hands is off); `zone`
+        is the active ZoneWatch (or None) and `now` its clock."""
         h, w = frame.shape[:2]
         if settings.get("privacy"):
             self._pixelate(frame, people, w, h)
@@ -68,13 +74,55 @@ class Overlay:
                 if len(pts) > 1:
                     cv2.polylines(frame, [np.array(pts, np.int32)], False,
                                   _color(tid), 2, cv2.LINE_AA)
+        if zone is not None:
+            self._draw_zone(frame, zone, w, h)
         if counter is not None:
             self._draw_line(frame, counter, w, h)
         skeleton = keypoints is not None and settings.get("skeleton", True)
         for i, (tid, x1, y1, x2, y2) in enumerate(people):
+            in_zone = zone is not None and tid in zone.inside
+            hand_up = raised is not None and raised[i] is not None
+            color = ZONE if in_zone else _color(tid)
             if skeleton:
-                self._draw_skeleton(frame, keypoints[i], _color(tid))
-            self._draw_box(frame, tid, x1, y1, x2, y2)
+                self._draw_skeleton(frame, keypoints[i], color)
+            if in_zone:
+                self._draw_box(frame, tid, x1, y1, x2, y2, color,
+                               f"IN ZONE {int(now - zone.inside[tid])}s")
+            elif hand_up:
+                self._draw_box(frame, tid, x1, y1, x2, y2, color, "HAND UP", HAND)
+            else:
+                self._draw_box(frame, tid, x1, y1, x2, y2, color)
+            if hand_up:
+                for point in raised[i]:
+                    cv2.circle(frame, point, 18, HAND, 4, cv2.LINE_AA)
+                    cv2.circle(frame, point, 7, WHITE, -1, cv2.LINE_AA)
+            if zone is not None:        # the point that is tested against the zone
+                foot = ((x1 + x2) // 2, min(y2, h - 4))
+                cv2.circle(frame, foot, 7, WHITE, -1, cv2.LINE_AA)
+                cv2.circle(frame, foot, 7, color, 3, cv2.LINE_AA)
+
+    @staticmethod
+    def _draw_zone(frame, zone, w, h):
+        pts = np.array([(int(x * w), int(y * h)) for x, y in zone.polygon], np.int32)
+        occupied = zone.count > 0
+        x0, y0 = max(int(pts[:, 0].min()), 0), max(int(pts[:, 1].min()), 0)
+        x1, y1 = min(int(pts[:, 0].max()) + 1, w), min(int(pts[:, 1].max()) + 1, h)
+        if x1 > x0 and y1 > y0:         # tint only the zone's own rectangle
+            area = frame[y0:y1, x0:x1]
+            tint = area.copy()
+            cv2.fillPoly(tint, [pts - np.array([x0, y0], np.int32)], ZONE)
+            alpha = 0.4 if occupied else 0.15
+            cv2.addWeighted(tint, alpha, area, 1 - alpha, 0, dst=area)
+        cv2.polylines(frame, [pts], True, ZONE, 5 if occupied else 2, cv2.LINE_AA)
+        label = "RESTRICTED ZONE"
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+        # label just inside the zone's upper-left corner
+        corner = min(sorted(pts.tolist(), key=lambda p: p[1])[:2])
+        lx = max(0, min(corner[0] + 8, w - tw - 12))
+        ly = max(0, min(corner[1] + 8, h - th - 12))
+        cv2.rectangle(frame, (lx, ly), (lx + tw + 10, ly + th + 10), ZONE, -1)
+        cv2.putText(frame, label, (lx + 5, ly + th + 5),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, WHITE, 2, cv2.LINE_AA)
 
     @staticmethod
     def _draw_skeleton(frame, joints, color):
@@ -131,18 +179,20 @@ class Overlay:
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, LINE, 2, cv2.LINE_AA)
 
     @staticmethod
-    def _draw_box(frame, tid, x1, y1, x2, y2):
-        color = _color(tid)
+    def _draw_box(frame, tid, x1, y1, x2, y2, color, tag=None, tag_color=None):
+        """Corner brackets plus a label: the track number, or `tag` if given."""
         c = max(10, min(x2 - x1, y2 - y1) // 5)   # corner bracket length
         for (cx, cy), (sx, sy) in (((x1, y1), (1, 1)), ((x2, y1), (-1, 1)),
                                    ((x1, y2), (1, -1)), ((x2, y2), (-1, -1))):
             cv2.line(frame, (cx, cy), (cx + sx * c, cy), color, 3, cv2.LINE_AA)
             cv2.line(frame, (cx, cy), (cx, cy + sy * c), color, 3, cv2.LINE_AA)
-        if tid is None:
+        if tid is None and tag is None:
             return
-        label = f"#{tid}"
+        label = tag or f"#{tid}"
+        fill = tag_color or color
+        ink = WHITE if fill == ZONE else (20, 20, 20)
         (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
         top = max(0, y1 - th - 10)
-        cv2.rectangle(frame, (x1, top), (x1 + tw + 10, top + th + 8), color, -1)
+        cv2.rectangle(frame, (x1, top), (x1 + tw + 10, top + th + 8), fill, -1)
         cv2.putText(frame, label, (x1 + 5, top + th + 3),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (20, 20, 20), 2, cv2.LINE_AA)
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, ink, 2, cv2.LINE_AA)

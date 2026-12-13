@@ -19,21 +19,25 @@ from ultralytics import YOLO
 try:
     from src.capture import open_source
     from src.counter import LineCounter
+    from src.hands import HandCounter
     from src.overlay import Overlay
     from src.runtime import Runtime
     from src.store import EventStore
     from src.telemetry import Telemetry, device_name
     from src.vlm import VLM
     from src.web import Dashboard
+    from src.zone import ZoneWatch
 except ImportError:  # run directly as `python src/app.py`
     from capture import open_source
     from counter import LineCounter
+    from hands import HandCounter
     from overlay import Overlay
     from runtime import Runtime
     from store import EventStore
     from telemetry import Telemetry, device_name
     from vlm import VLM
     from web import Dashboard
+    from zone import ZoneWatch
 
 WHITE = (240, 240, 240)
 
@@ -138,7 +142,12 @@ def main():
             "tracker": cfg.get("tracker", "bytetrack.yaml").removesuffix(".yaml"),
         }, events=store.recent(), password=cfg.get("web_password"), vlm=vlm)
         dashboard.start()
+        if vlm is not None:       # a watch rule became true: put it in the activity log
+            vlm.on_alert = lambda rule: dashboard.add_event(
+                {"ts": time.time(), "id": None, "dir": "alert", "text": rule})
 
+    hand_counter = HandCounter() if pose else None
+    zone, zone_key = None, None       # ZoneWatch while the restricted zone is on
     fps, infer_ms, frames = 0.0, 0.0, 0
     stage_ms = {}
     seen = set()                      # track numbers seen since start / reset
@@ -176,6 +185,7 @@ def main():
                 counter = make_counter(settings)
                 overlay.clear()
                 seen.clear()
+                zone_key = None       # anyone still in the zone is reported afresh
                 if dashboard:
                     dashboard.clear()
             if date.today() != today:  # totals and the activity log are per day
@@ -184,6 +194,12 @@ def main():
                 if dashboard:
                     dashboard.new_day()
             entrance = settings["mode"] == "entrance"
+            # rebuilt only when the zone itself changes, so other settings
+            # do not make it forget who is inside
+            key = (settings["zone_on"], str(settings["zone"]))
+            if key != zone_key:
+                zone_key = key
+                zone = ZoneWatch(settings["zone"]) if settings["zone_on"] else None
 
             start = time.monotonic()
             people, keypoints = track_people(model, frame, cfg)
@@ -217,12 +233,42 @@ def main():
             stats.update({"in": counter.entered, "out": counter.exited,
                           "occupancy": counter.occupancy})
 
+            raised = None
+            if hand_counter is not None and settings.get("hands"):
+                raised = hand_counter.update(people, keypoints)
+                stats["hands"] = sum(1 for r in raised if r is not None)
+
+            if zone is not None:
+                for tid, x1, y1, x2, y2 in people:
+                    if tid is None:
+                        continue
+                    change = zone.update(tid, (x1 + x2) / 2 / w, y2 / h, now)
+                    if change is None:
+                        continue
+                    kind, seconds = change
+                    if kind == "enter":
+                        record = {"ts": time.time(), "id": tid, "dir": "zone_in"}
+                        if dashboard and vlm is not None and settings.get("narrate", True):
+                            vlm.narrate(frame, (x1, y1, x2, y2), "zone",
+                                        lambda text, r=record: dashboard.caption(r, text))
+                    else:
+                        record = {"ts": time.time(), "id": tid, "dir": "zone_out",
+                                  "dwell": round(seconds)}
+                    if dashboard:
+                        dashboard.add_event(record)
+                    print(f"[{time.strftime('%H:%M:%S')}] #{tid} zone {kind}")
+                for tid, seconds in zone.next_frame(now):
+                    if dashboard:
+                        dashboard.add_event({"ts": time.time(), "id": tid,
+                                             "dir": "zone_out", "dwell": round(seconds)})
+                stats["zone"] = {"inside": zone.count, "longest_s": int(zone.longest(now))}
+
             if vlm is not None and vlm.wants_frames:
                 vlm.set_frame(frame.copy())   # clean frame, before overlays
             t_draw = time.monotonic()
             overlay.update(people, w, h)
             overlay.render(frame, people, settings, counter if entrance else None,
-                           keypoints)
+                           keypoints, raised, zone, now)
             t_pub = time.monotonic()
             if dashboard:
                 if now - last_sample >= 1.0:

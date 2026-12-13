@@ -40,6 +40,12 @@ privacy: false      # pixelate every detected person
 heatmap: false      # show where people have been standing/walking
 trails: true        # draw each person's recent path
 skeleton: true      # draw body joints (pose models only)
+hands: false        # show of hands: count raised hands (pose models only)
+
+# Restricted zone: an alert shows while someone stands inside it. Corners in
+# normalized 0..1 coordinates; easier to draw from the dashboard ("Draw zone").
+zone_on: false
+zone: [[0.6, 0.5], [0.97, 0.5], [0.97, 0.98], [0.6, 0.98]]
 
 # Crossing events (time, track number, direction — never images) are logged
 # here so today's counts survive a restart
