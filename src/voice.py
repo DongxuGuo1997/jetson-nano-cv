@@ -378,24 +378,29 @@ class Voice:
         page: {"heard": ...}, then the assistant's own (see Assistant.handle),
         then {"audio": url} when the spoken answer is ready."""
         started = time.monotonic()
+        record = {"spoken": True}       # kept by the assistant, see Assistant.recent()
         pcm, error = self.stop_recording()
         if error:
+            assistant.remember(record, text="", error=error)
             yield {"error": error}
             return
+        record.update(audio_s=round(len(pcm) / (RATE * 2), 1), level=loudness(pcm))
         try:
             heard = self.transcribe(pcm)
         except RuntimeError as e:
+            assistant.remember(record, text="", error=str(e))
             yield {"error": str(e)}
             return
-        stt_s = round(time.monotonic() - started, 1)
+        stt_s = record["stt_s"] = round(time.monotonic() - started, 1)
         answer = None
         if not heard:
             answer = "I did not catch that."
+            assistant.remember(record, text="", error="nothing heard")
             yield {"error": answer + " Hold the button, wait for “Listening”, then speak.",
-                   "level": loudness(pcm)}
+                   "level": record["level"]}
         else:
-            yield {"heard": heard, "stt_s": stt_s, "level": loudness(pcm)}
-            for part in assistant.handle(heard, stats):
+            yield {"heard": heard, "stt_s": stt_s, "level": record["level"]}
+            for part in assistant.handle(heard, stats, record):
                 if part.get("done"):
                     answer = part.get("answer")
                     part = dict(part, stt_s=stt_s)
@@ -404,5 +409,5 @@ class Voice:
             started = time.monotonic()
             number = self.speak(answer)
             if number is not None:
-                yield {"audio": f"/api/voice/audio/{number}",
-                       "tts_s": round(time.monotonic() - started, 1)}
+                record["tts_s"] = round(time.monotonic() - started, 1)
+                yield {"audio": f"/api/voice/audio/{number}", "tts_s": record["tts_s"]}

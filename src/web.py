@@ -125,7 +125,8 @@ class Dashboard:
                 "telemetry": telemetry,
                 "info": self._info,
                 "vlm": self._vlm.state() if self._vlm else None,
-                "assistant": self._assistant is not None,
+                "assistant": ({"recent": self._assistant.recent()}
+                              if self._assistant else None),
                 "voice": self._voice.state() if self._voice else None,
             }
 

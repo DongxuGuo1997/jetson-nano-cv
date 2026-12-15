@@ -201,6 +201,11 @@ Things to know:
   then a final object with `"done"` and the `"answer"`, or with `"error"`.
 - The ready-made buttons ("Describe the scene") skip the sorting step and
   go straight to the picture.
+- The last ten requests are kept in memory as text (what was asked or
+  heard, how it was understood, the answer, and for a spoken one the
+  recording's length and sound level) and listed under `assistant.recent`
+  in `GET /api/state`. That is where to look when a request went wrong.
+  They are gone when the counter restarts; nothing is written to disk.
 
 ## Talk to it (optional voice)
 

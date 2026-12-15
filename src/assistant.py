@@ -20,6 +20,7 @@ for everything at once.
 import json
 import re
 import time
+from collections import deque
 from datetime import datetime
 
 try:
@@ -29,6 +30,7 @@ except ImportError:  # run directly as `python src/app.py`
 
 MAX_CHARS = 200
 MAX_RULE_CHARS = 120
+RECENT = 10             # requests remembered for /api/state (in memory only)
 
 KINDS = ("count", "people", "device", "switch", "mode", "alert", "alert_off",
          "look", "other")
@@ -271,21 +273,40 @@ class Assistant:
         self._db_path = db_path
         self._telemetry = telemetry
         self._pose = pose
+        self._recent = deque(maxlen=RECENT)
 
-    def handle(self, text, stats):
+    def recent(self):
+        """The last few requests, newest first: what was asked (for a spoken
+        one, what was heard), how it was understood, and the answer or the
+        error. Text only, kept in memory, gone when the counter restarts.
+        It is how you see why a request went wrong after the fact."""
+        return [dict(record) for record in list(self._recent)]
+
+    def remember(self, record, **outcome):
+        """File `record` under the recent requests, with its outcome."""
+        record.update(outcome)
+        record.setdefault("ts", time.time())
+        self._recent.appendleft(record)
+
+    def handle(self, text, stats, record=None):
         """Carry out one request. `stats` is the counter's current numbers.
         Yields dicts for the page, one per step: {"understood": ...} once the
         kind of request is known, {"delta": ...} pieces of a streamed answer,
         and last either {"done": True, "answer": ..., "understood": ...,
-        "seconds": ...} or {"error": ...}."""
+        "seconds": ...} or {"error": ...}. `record` is what the caller
+        already knows about the request (voice.py passes the recording's
+        length and level); it is filled in and kept, see recent()."""
         text = " ".join(str(text or "").split())[:MAX_CHARS]
         if not text:
             yield {"error": "Type or say a request first."}
             return
+        record = {} if record is None else record
+        record["text"] = text
         started = time.monotonic()
         try:
             request = interpret(text, self._vlm.text)
         except RuntimeError as e:
+            self.remember(record, error=str(e))
             yield {"error": str(e)}
             return
         if request["kind"] == "look":
@@ -296,16 +317,22 @@ class Assistant:
                     part = dict(part, understood=label,
                                 seconds=round(time.monotonic() - started, 1))
                     self._vlm.note(part)
+                    self.remember(record, understood=label, answer=part.get("answer"),
+                                  seconds=part["seconds"])
+                elif "error" in part:
+                    self.remember(record, understood=label, error=part["error"])
                 yield part
             return
         try:
             label, answer = self._act(request, text, stats)
         except Exception as e:      # a failed lookup must not take the page down
+            self.remember(record, error=f"That did not work ({e}).")
             yield {"error": f"That did not work ({e})."}
             return
         result = {"question": text, "answer": answer, "understood": label,
                   "seconds": round(time.monotonic() - started, 1), "ts": time.time()}
         self._vlm.note(result)
+        self.remember(record, understood=label, answer=answer, seconds=result["seconds"])
         yield {"understood": label}
         yield dict(result, done=True)
 
