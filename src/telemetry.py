@@ -51,12 +51,13 @@ def parse_line(line):
 
 
 class Telemetry:
-    def __init__(self, interval_ms=1000):
+    def __init__(self, interval_ms=500):
         self.interval_ms = interval_ms
         self.available = shutil.which("tegrastats") is not None
         self._lock = threading.Lock()
         self._latest = {}
-        self._gpu = deque(maxlen=5)  # GR3D_FREQ is an instant sample; smooth it
+        # GR3D_FREQ is an instant sample: the tiles get its average over 5 s
+        self._gpu = deque(maxlen=max(1, round(5000 / interval_ms)))
         self._proc = None
 
     def start(self):

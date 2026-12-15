@@ -26,8 +26,9 @@ JPEG_QUALITY = 78
 
 class Dashboard:
     def __init__(self, port=8080, runtime=None, telemetry=None, info=None, events=(),
-                 password=None, vlm=None, assistant=None, voice=None):
+                 password=None, vlm=None, assistant=None, voice=None, workload=None):
         self.port = port
+        self._workload = workload if workload is not None and workload.available else None
         self._vlm = vlm
         self._assistant = assistant
         self._voice = voice
@@ -113,6 +114,9 @@ class Dashboard:
     def _state(self):
         settings = self._runtime.get()[0] if self._runtime else {}
         telemetry = self._telemetry.snapshot() if self._telemetry else {}
+        gpu = self._workload.gpu_pct() if self._workload else None
+        if gpu is not None:         # a steadier reading than tegrastats's, see workload.py
+            telemetry["gpu_pct"] = gpu
         with self._cond:
             return {
                 "now": time.time(),
@@ -128,6 +132,7 @@ class Dashboard:
                 "assistant": ({"recent": self._assistant.recent()}
                               if self._assistant else None),
                 "voice": self._voice.state() if self._voice else None,
+                "workload": self._workload is not None,     # the page then reads /api/workload
             }
 
     def start(self):
@@ -193,6 +198,19 @@ class Dashboard:
         def state():
             return as_json(self._state())
 
+        @app.route("/api/workload")
+        def workload():
+            """What each model costs the board, for the "Inside the board"
+            panel: memory per model, when each worked in the last minute,
+            and the board's power, GPU and processor load (see workload.py)."""
+            if self._workload is None:
+                return as_json({"error": "not available on this machine"}, 404)
+            payload = self._workload.snapshot()
+            with self._cond:
+                fps = self._stats.get("fps", 0) if self._camera else 0
+            payload["models"]["vision"]["fps"] = fps
+            return as_json(payload)
+
         @app.route("/api/settings", methods=["POST"])
         def settings():
             if self._runtime is None:
@@ -249,8 +267,17 @@ class Dashboard:
             return as_json(result, 200 if "answer" in result else 409)
 
         def as_lines(parts):
-            """A reply that arrives piece by piece: one JSON object per line."""
-            return Response((json.dumps(part) + "\n" for part in parts),
+            """A reply that arrives piece by piece: one JSON object per line.
+            On a Jetson one more line follows the last piece, {"peak_w": ...}:
+            the most power the board drew while it worked on the request."""
+            def lines():
+                started = time.time()
+                for part in parts:
+                    yield json.dumps(part) + "\n"
+                peak = self._workload.peak_power(started, wait=True) if self._workload else None
+                if peak is not None:
+                    yield json.dumps({"peak_w": peak}) + "\n"
+            return Response(lines(),
                             mimetype="application/x-ndjson",
                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 

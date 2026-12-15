@@ -28,6 +28,7 @@ try:
     from src.vlm import VLM
     from src.voice import Voice
     from src.web import Dashboard
+    from src.workload import Workload
     from src.zone import ZoneWatch
 except ImportError:  # run directly as `python src/app.py`
     from assistant import Assistant
@@ -41,9 +42,11 @@ except ImportError:  # run directly as `python src/app.py`
     from vlm import VLM
     from voice import Voice
     from web import Dashboard
+    from workload import Workload
     from zone import ZoneWatch
 
 WHITE = (240, 240, 240)
+VISION_READY_FRAMES = 60    # by then the vision model is loaded and its memory has stopped growing
 
 
 def parse_args():
@@ -122,6 +125,11 @@ def main():
     cfg = load_config(args)
     headless = cfg.get("headless", False)
 
+    telemetry = Telemetry()
+    telemetry.start()
+    # before the vision model is loaded: it measures the memory that takes
+    workload = Workload(telemetry)
+
     model_name = cfg.get("model", "yolov8n.pt")
     pose = is_pose_model(model_name)
     model = YOLO(model_name, task="pose" if pose else "detect")
@@ -133,12 +141,19 @@ def main():
     store = EventStore(db_path)
     counter = make_counter(settings, *store.totals_today())
     overlay = Overlay()
-    telemetry = Telemetry()
-    telemetry.start()
     vlm = VLM.from_config(cfg)
     # typed and spoken requests; both lean on the language model
     assistant = Assistant(vlm, runtime, db_path, telemetry, pose) if vlm else None
     voice = Voice.from_config(cfg, vlm)
+    # the "Inside the board" panel follows each model's process and its work
+    if vlm is not None:
+        vlm.workload = workload
+        workload.track("language", vlm.pid, lambda: vlm.state()["status"] == "loading")
+    if voice is not None:
+        voice.workload = workload
+        workload.track("hearing", lambda: voice.pid("stt"))
+        workload.track("voice", lambda: voice.pid("tts"))
+    workload.start()
 
     dashboard = None
     if cfg.get("web", False):
@@ -149,7 +164,7 @@ def main():
             "runtime": "TensorRT" if model_name.endswith(".engine") else "PyTorch",
             "tracker": cfg.get("tracker", "bytetrack.yaml").removesuffix(".yaml"),
         }, events=store.recent(), password=cfg.get("web_password"), vlm=vlm,
-            assistant=assistant, voice=voice)
+            assistant=assistant, voice=voice, workload=workload)
         dashboard.start()
         if vlm is not None:       # a watch rule became true: put it in the activity log
             vlm.on_alert = lambda rule: dashboard.add_event(
@@ -302,6 +317,8 @@ def main():
                 last_log = now
 
             frames += 1
+            if frames == VISION_READY_FRAMES:
+                workload.vision_ready()
             if args.max_frames and frames >= args.max_frames:
                 break
     except KeyboardInterrupt:
@@ -309,6 +326,7 @@ def main():
     finally:
         cap.release()
         telemetry.stop()
+        workload.stop()
         if voice is not None:
             voice.stop()
         if vlm is not None:

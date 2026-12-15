@@ -11,6 +11,10 @@
     --text: #efefef; --muted: #9c9c9c;
     --s1: #338ced; --s2: #e76624;           /* chart series: in view, occupancy */
     --good: #0aac23; --critical: #dc3c3d;
+    /* "Inside the board": the models (vision, language, speech), then the
+       memory bar's two neutral parts (system, free) */
+    --m1: #00a888; --m2: #9887ef; --m3: #d28e05;
+    --other: #6b6b6b; --track: #303030;
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
@@ -83,14 +87,39 @@
   #chartwrap { position: relative; }
   #chart { display: block; width: 100%; height: 170px; }
   #chart text { fill: var(--muted); font-size: 11px; }
-  #tip { position: absolute; pointer-events: none; display: none; white-space: nowrap;
+  #tip, .tip { position: absolute; pointer-events: none; display: none; white-space: nowrap;
          background: #000; border: 1px solid var(--border); border-radius: 6px;
          padding: 5px 9px; font-size: .82rem; transform: translate(-50%, 0); top: 0; }
+  .tip { transform: translate(-50%, -100%); top: -6px; z-index: 2; }
   details { margin-top: 8px; color: var(--muted); font-size: .85rem; }
   table { border-collapse: collapse; width: 100%; margin-top: 6px;
           font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 3px 8px 3px 0; border-bottom: 1px solid var(--border); }
   th { font-weight: 600; color: var(--muted); }
+
+  /* Inside the board: memory per model, and the last minute of work */
+  #workcard { grid-column: 1 / -1; }
+  .workline { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 7px; }
+  .workline.second { margin-top: 14px; }
+  .workline b { font-weight: 600; }
+  .workline span { color: var(--muted); font-size: .9rem; }
+  #memwrap, #workwrap { position: relative; }
+  #membar { display: flex; gap: 2px; height: 28px; }
+  #membar .seg { position: relative; min-width: 3px; border-radius: 4px; }
+  #membar .seg span { position: absolute; left: 8px; top: 50%; transform: translateY(-50%);
+                      white-space: nowrap; color: #fff; font-size: .82rem; font-weight: 600; }
+  #membar .seg.free span { color: var(--muted); font-weight: 400; }
+  #membar .seg:hover, #membar .seg:focus-visible { filter: brightness(1.18); outline: none; }
+  .legend.blocks { flex-wrap: wrap; gap: 4px 18px; margin: 8px 0 2px; }
+  .legend.blocks i { width: 10px; height: 10px; border-radius: 2px; margin-top: -2px; }
+  #worknote { color: var(--muted); font-size: .8rem; margin: 2px 0 0; }
+  #work { display: block; width: 100%; }
+  #work text { fill: var(--muted); }
+  #work .nm { fill: var(--text); font-weight: 600; }
+  #work .val { fill: var(--text); font-weight: 650; }
+  #work .val tspan { fill: var(--muted); font-weight: 400; }
+  #work .in { fill: #fff; font-weight: 600; }
+  #workcard table + table { margin-top: 14px; }
 
   #askcard .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   #askcard input { flex: 1; min-width: 180px; font: inherit; color: var(--text);
@@ -143,6 +172,21 @@
   body.present .edge { grid-template-columns: repeat(3, 1fr); }
   body.present .edge .value { font-size: 2rem; }
   body.present .claim { font-size: 1.05rem; }
+  /* ... and with W, the "Inside the board" panel under a smaller video */
+  body.present #workcard { display: none; }
+  body.present.work #workcard { display: block; padding: 10px 16px 6px; }
+  body.present.work #edgecard, body.present.work #chartcard,
+  body.present.work #worknote, body.present.work #workcard h2 { display: none; }
+  body.present.work main { grid-template-columns: max-content minmax(320px, 1fr); }
+  body.present.work #stage { width: calc(38vh * 16 / 9); }
+  body.present.work .tile .value { font-size: 2rem; }
+  body.present.work .tile.hero .value { font-size: 3.8rem; }
+  body.present.work .tile.hero .unit { font-size: 1.3rem; }
+  body.present.work #latest .text { font-size: 1.15rem; overflow: hidden; display: -webkit-box;
+                                    -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+  body.present.work .workline, body.present.work .legend.blocks { font-size: clamp(1rem, 1.85vh, 1.3rem); }
+  body.present.work .workline span { font-size: .85em; }
+  body.present.work .workline.second { margin-top: 8px; }
   .empty { color: var(--muted); }
 </style>
 </head>
@@ -242,7 +286,7 @@
       <div class="meta" id="latest-meta"></div>
     </section>
 
-    <section class="card">
+    <section class="card" id="chartcard">
       <h2>Last 10 minutes</h2>
       <div class="legend" id="legend"></div>
       <div id="chartwrap">
@@ -260,8 +304,32 @@
       <ul id="events"><li class="empty">Nothing has happened yet.</li></ul>
     </section>
   </div>
+
+  <section class="card" id="workcard" style="display:none">
+    <h2>Inside the board</h2>
+    <div class="workline"><b>Memory</b><span id="memsum"></span></div>
+    <div id="memwrap">
+      <div id="membar" role="group" aria-label="The board's memory, split by what holds it"></div>
+      <div class="tip" id="memtip"></div>
+    </div>
+    <div class="legend blocks" id="memlegend"></div>
+    <div id="worknote">≈ estimated from how much the board's memory in use rose while the model loaded.
+      For a model on the graphics processor, Linux reports no usable figure per program.</div>
+    <div class="workline second"><b>The last minute</b><span>when each model worked, and what the whole board drew meanwhile</span></div>
+    <div id="workwrap">
+      <svg id="work" role="img" preserveAspectRatio="xMinYMin meet" aria-label="When each model worked during the last minute, with the board's power draw, graphics processor load and processor load"></svg>
+      <div class="tip" id="worktip"></div>
+    </div>
+    <details><summary>Show as table</summary>
+      <table><thead><tr><th>Model</th><th>Runs on</th><th>Memory</th><th>Processor cores busy now</th>
+        <th>Times it worked in the last minute</th><th>Seconds it worked</th></tr></thead>
+      <tbody id="worktable"></tbody></table>
+      <table><thead><tr><th>Whole board, last minute</th><th>Now</th><th>Lowest</th><th>Highest</th></tr></thead>
+      <tbody id="boardtable"></tbody></table>
+    </details>
+  </section>
 </main>
-<div id="keys"><span id="key-talk" style="display:none">Hold Space to talk · </span>D describe the scene · V show of hands · Z restricted zone · P privacy blur · H heatmap · S skeleton · Esc exit</div>
+<div id="keys"><span id="key-talk" style="display:none">Hold Space to talk · </span>D describe the scene · <span id="key-work" style="display:none">W inside the board · </span>V show of hands · Z restricted zone · P privacy blur · H heatmap · S skeleton · Esc exit</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -311,10 +379,15 @@ function renderTiles(s) {
   const t = s.telemetry, hasHw = Object.keys(t).length > 0;
   document.querySelectorAll('.hw').forEach(el => el.style.display = hasHw ? '' : 'none');
   show('power', t.power_w, 1); show('gpu', t.gpu_pct); show('cpu', t.cpu_pct); show('temp', t.temp_c);
-  if (t.ram_used_mb !== undefined) {
+  const mem = workFresh() && work.memory;      // the same figure as "Inside the board", when that is on
+  if (mem) {
+    show('ram', (mem.total_mb - mem.free_mb) / 1024, 1);
+    $('ramunit').textContent = `of ${gb(mem.total_mb)} GB`;
+  } else if (t.ram_used_mb !== undefined) {
     show('ram', t.ram_used_mb / 1024, 1);
     $('ramunit').textContent = `of ${(t.ram_total_mb / 1024).toFixed(1)} GB`;
   }
+  $('workcard').style.display = $('key-work').style.display = s.workload ? '' : 'none';
   $('frames').textContent = st.frames === undefined ? '–' : Number(st.frames).toLocaleString();
   $('device').textContent = s.info.device || '';
   $('modelinfo').textContent = `Vision model: ${visionName(s.info.model)} (${s.info.runtime}).` +
@@ -469,6 +542,8 @@ function metaLine(r) {
   if (r.understood) bits.push(`Understood as: ${r.understood}`);
   if (r.stt_s !== undefined) bits.push(`heard in ${r.stt_s} s`);
   bits.push(`answered in ${r.seconds} s`);
+  if (r.tts_s !== undefined) bits.push(`spoken in ${r.tts_s} s`);
+  if (r.peak_w !== undefined) bits.push(`peak ${r.peak_w} W`);
   return bits.join(' · ') + ' · all on this board, no cloud.';
 }
 function showAnswer(r) {
@@ -552,6 +627,7 @@ function setPresent(on) {
   if (on && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
   if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   if (state) renderChart(state);
+  pollWork();
 }
 $('present-btn').addEventListener('click', () => setPresent(!document.body.classList.contains('present')));
 document.addEventListener('fullscreenchange', () => {
@@ -568,14 +644,16 @@ document.addEventListener('keydown', e => {
   else if (key === 's') post('/api/settings', {skeleton: !set.skeleton});
   else if (key === 'v' && state.info.pose) post('/api/settings', {hands: !set.hands});
   else if (key === 'z') post('/api/settings', {zone_on: !set.zone_on});
+  else if (key === 'w' && state.workload) { document.body.classList.toggle('work'); renderChart(state); pollWork(); }
   else if (key === 'd' && state.vlm) {
     if (state.vlm.status === 'ready') ask('Describe the scene in one sentence.', true);
     else if (state.vlm.status !== 'loading') post('/api/vlm', {on: true});
   }
 });
 document.addEventListener('keyup', e => { if (e.key === ' ') talkStop(); });
-if (location.hash === '#present') {      // open straight into the layout; full screen needs a click
+if (location.hash.startsWith('#present')) {      // open straight into the layout; full screen needs a click
   document.body.classList.add('present');
+  if (location.hash === '#present-inside') document.body.classList.add('work');   // with "Inside the board"
   $('present-btn').textContent = 'Exit presentation';
 }
 
@@ -592,7 +670,16 @@ async function follow(path, body, live0) {
   const handle = line => {
     if (!line.trim()) return;
     const msg = JSON.parse(line);
-    if (msg.audio) { playAudio(msg.audio); return; }
+    // after the answer: the spoken version, and what the request cost the board
+    if (msg.audio || msg.peak_w !== undefined) {
+      if (msg.audio) playAudio(msg.audio);
+      if (final && !final.error) {
+        if (msg.tts_s !== undefined) final.tts_s = msg.tts_s;
+        if (msg.peak_w !== undefined) final.peak_w = msg.peak_w;
+        showAnswer({question: live.question, spoken: live.spoken, ...final});
+      }
+      return;
+    }
     if (msg.done || msg.error) {
       final = msg;
       lastError = msg.error ? {question: live.question, text: msg.error, until: Date.now() + 8000} : null;
@@ -786,6 +873,277 @@ async function videoLoop() {
   }
 }
 videoLoop();
+
+// --- Inside the board ---------------------------------------------------
+// What each model costs the board (/api/workload): who holds the memory, when
+// each model worked during the last minute, and what the whole board drew
+// meanwhile. The colours are the models': vision, language, speech.
+const MODELS = [      // in the order a spoken request passes through them
+  {key: 'vision', name: 'Vision', short: 'Vision', runs: 'GPU', color: 'var(--m1)'},
+  {key: 'hearing', name: 'Speech to text', short: 'Hearing', runs: 'CPU', color: 'var(--m3)'},
+  {key: 'language', name: 'Language model', short: 'Language', runs: 'GPU', color: 'var(--m2)'},
+  {key: 'voice', name: 'Voice', short: 'Voice', runs: 'CPU', color: 'var(--m3)'},
+];
+const PARTS = [       // the memory bar, left to right
+  {key: 'system', name: 'System and everything else', color: 'var(--other)'},
+  {key: 'vision', name: 'Vision', color: 'var(--m1)', estimated: true},
+  {key: 'language', name: 'Language model', color: 'var(--m2)', estimated: true},
+  {key: 'speech', name: 'Speech to text and voice', color: 'var(--m3)'},
+  {key: 'free', name: 'Free', color: 'var(--track)'},
+];
+const TRACES = [      // the whole board; `i` is the place in a sample [time, power, GPU, processor]
+  {i: 1, name: 'Power', short: 'Power', sub: 'whole board', unit: 'W', digits: 1},
+  {i: 2, name: 'Graphics processor', short: 'GPU', sub: 'GPU, % busy', unit: '%', max: 100},
+  {i: 3, name: 'Processor', short: 'CPU', sub: 'CPU, % busy', unit: '%', max: 100},
+];
+let work = null, workAt = 0, workHover = null;   // the last reply, when it came, the pointer's x
+const gb = mb => (mb / 1024).toFixed(1);
+const amount = mb => mb < 1000 ? `${Math.round(mb / 10) * 10} MB` : `${gb(mb)} GB`;
+const reading = (v, trace) => `${v.toFixed(trace.digits || 0)}${trace.unit === '%' ? '%' : ' ' + trace.unit}`;
+const esc = text => String(text).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const workFresh = () => !!work && performance.now() - workAt < 5000;
+const workShown = () => !!(state && state.workload) && !document.hidden &&
+  (!document.body.classList.contains('present') || document.body.classList.contains('work'));
+
+// "yolov8s-pose", "Qwen3VL-2B", "Whisper base.en", "Piper"
+function modelFile(key) {
+  if (key === 'vision') return visionName(state.info.model);
+  if (key === 'language') return state.vlm ? languageName(state.vlm.model) : '';
+  if (key === 'hearing') return state.voice ? 'Whisper ' + (state.voice.stt || '').replace(/^ggml-/, '') : '';
+  return state.voice ? 'Piper' : '';
+}
+// what a model is doing now: {text, working}
+function modelStatus(m, mine) {
+  const info = work.models[m.key] || {};
+  if (m.key === 'vision') return info.fps > 0 ? {text: `${Math.round(info.fps)} fps`, working: true} : {text: 'no camera'};
+  const owner = m.key === 'language' ? state.vlm : state.voice;
+  if (!owner) return {text: 'not set up'};
+  if (owner.status === 'loading') return {text: 'loading…'};
+  if (!info.on) return {text: 'off'};
+  if (mine.some(j => j.open)) return {text: 'working', working: true};
+  const last = mine[mine.length - 1];
+  return {text: last ? `last ${(last.b - last.a).toFixed(1)} s` : 'ready'};
+}
+
+// One bar for the whole memory, a block per holder. A block too narrow for its
+// figure prints none; the legend carries the figure then.
+function renderMemory(w) {
+  const mem = w.memory, bar = $('membar'), legend = $('memlegend');
+  if (!mem) return;
+  $('memsum').textContent = `${gb(mem.total_mb - mem.free_mb)} of ${gb(mem.total_mb)} GB in use`;
+  if (!bar.children.length) for (const part of PARTS) {
+    const seg = document.createElement('div');
+    seg.className = 'seg' + (part.key === 'free' ? ' free' : '');
+    seg.style.background = part.color;
+    seg.tabIndex = 0;
+    seg.append(document.createElement('span'));
+    bar.append(seg);
+    const item = document.createElement('span'), swatch = document.createElement('i');
+    swatch.style.background = part.color;
+    item.append(swatch, document.createElement('span'));
+    legend.append(item);
+  }
+  PARTS.forEach((part, n) => {
+    const mb = part.key === 'free' ? mem.free_mb : (mem.parts[part.key] || 0);
+    const seg = bar.children[n], label = seg.firstChild, item = legend.children[n];
+    const figure = `${part.estimated ? '≈ ' : ''}${gb(mb)} GB`;
+    seg.style.display = item.style.display = mb > 0 ? '' : 'none';      // a part at zero draws nothing
+    seg.style.flex = `${Math.max(mb, 1)} 0 0`;
+    label.textContent = part.key === 'free' ? `${figure} free` : figure;
+    label.style.visibility = 'hidden';
+    seg.dataset.tip = `${part.name}: ${figure}, ${Math.round(100 * mb / mem.total_mb)}% of the board's memory` +
+                      (part.estimated ? ' (estimated)' : '');
+    seg.setAttribute('aria-label', seg.dataset.tip);
+    item.lastChild.textContent = part.name;
+    item.dataset.figure = figure;
+  });
+  PARTS.forEach((part, n) => {          // measured after the widths are set
+    const seg = bar.children[n], label = seg.firstChild, item = legend.children[n];
+    const fits = label.offsetWidth + 16 <= seg.clientWidth;
+    label.style.visibility = fits ? '' : 'hidden';
+    if (!fits) item.lastChild.textContent = `${part.name} ${item.dataset.figure}`;
+  });
+}
+function memTip(e) {
+  const seg = e.target.closest ? e.target.closest('.seg') : null, tip = $('memtip');
+  if (!seg || e.type === 'mouseleave' || e.type === 'focusout') { tip.style.display = 'none'; return; }
+  const box = $('memwrap').getBoundingClientRect(), r = seg.getBoundingClientRect();
+  tip.textContent = seg.dataset.tip;
+  tip.style.display = 'block';
+  const half = tip.offsetWidth / 2 + 4;
+  tip.style.left = Math.min(Math.max(r.left + r.width / 2 - box.left, half), box.width - half) + 'px';
+}
+for (const type of ['mousemove', 'mouseleave', 'focusin', 'focusout']) $('membar').addEventListener(type, memTip);
+
+// The last minute on one time axis: a lane per model with a bar for each time
+// it worked, then the board's power, graphics processor and processor load.
+// Redrawn several times a second so that it moves smoothly between replies.
+function renderWork() {
+  const svg = $('work'), W = svg.clientWidth || 600;
+  const big = document.body.classList.contains('present'), wide = W >= 820;
+  // Between replies the picture moves on by the clock. If replies stop coming
+  // it stops too, instead of drawing time that nothing is known about.
+  const age = Math.min(2, (performance.now() - workAt) / 1000), win = work.window_s;
+  // in the presentation view the text grows with the screen, to be read from the back of a room
+  const fs = big ? Math.min(20, Math.max(15, window.innerHeight / 60)) : 12.5, small = big ? fs - 2.5 : 11;
+  const L = wide ? (big ? fs * 20.8 : 264) : 70, R = big ? fs * 8.2 : 100;
+  const x0 = L + 34, x1 = W - R, pw = Math.max(60, x1 - x0);
+  const x = t => x0 + Math.min(1, Math.max(0, (t + win) / win)) * pw;
+  // heights of a model's lane and of one of the three charts; in the
+  // presentation view they share what is left of the screen
+  let rh = big ? Math.round(fs * 1.85) : 26, th = 46;
+  if (big) {
+    const room = window.innerHeight - svg.getBoundingClientRect().top - 50;
+    th = Math.min(84, Math.max(24, (room - 4 * rh - 38) / 3 - 10));
+    if (th === 24) rh = Math.max(20, Math.min(rh, Math.floor((room - 38 - 3 * 34) / 4)));
+  }
+  const bar = big ? Math.round(Math.min(fs * 1.05, rh - 8)) : 14;
+  const chartsTop = 2 + 4 * rh + 14, H = chartsTop + 3 * (th + 10) + 22;
+
+  const jobs = work.jobs.map(j => ({key: j[0], kind: j[1], a: j[2] - age, b: j[3] === null ? 0 : j[3] - age, open: j[3] === null}))
+                        .filter(j => j.b > -win);
+  if ((work.models.vision || {}).fps > 0)       // the counter analyses every frame, all the time
+    jobs.push({key: 'vision', kind: '', a: -Math.min(win, state.uptime_s), b: 0, steady: true});
+  const colorOf = key => MODELS.find(m => m.key === key).color;
+
+  let hover = null;
+  if (workHover !== null && workHover >= x0 - 6 && workHover <= x1 + 6 && work.samples.length) {
+    const at = (workHover - x0) / pw * win - win;
+    const sample = work.samples.reduce((a, b) => Math.abs(b[0] - age - at) < Math.abs(a[0] - age - at) ? b : a);
+    hover = {t: sample[0] - age, sample};
+  }
+
+  let out = '';
+  for (const t of [-60, -45, -30, -15, 0].filter(t => t >= -win)) {
+    out += `<line x1="${x(t)}" x2="${x(t)}" y1="2" y2="${H - 20}" stroke="#262626"/>` +
+           `<text x="${x(t)}" y="${H - 5}" font-size="${small}" text-anchor="${t === 0 ? 'end' : t === -win ? 'start' : 'middle'}">` +
+           `${t === 0 ? 'now' : t === -win ? `${win} s ago` : `${-t} s`}</text>`;
+  }
+
+  MODELS.forEach((m, row) => {
+    const cy = 2 + row * rh + rh / 2, mine = jobs.filter(j => j.key === m.key), status = modelStatus(m, mine);
+    out += `<text x="0" y="${cy + fs * .35}" font-size="${fs}"><tspan class="nm">${esc(wide ? m.name : m.short)}</tspan>` +
+           (wide ? `<tspan dx="8" font-size="${small}">${esc(modelFile(m.key))} · ${m.runs}</tspan>` : '') + '</text>';
+    out += `<rect x="${x0}" y="${cy - bar / 2}" width="${pw}" height="${bar}" rx="3" fill="var(--raised)"/>`;
+    for (const j of mine) {
+      const xa = x(j.a), width = Math.max(3, x(j.b) - xa - (j.steady ? 0 : 2));     // 2px of surface between neighbours
+      out += `<rect x="${xa.toFixed(1)}" y="${cy - bar / 2}" width="${width.toFixed(1)}" height="${bar}" rx="3" fill="${m.color}"/>`;
+      const seconds = `${(j.b - j.a).toFixed(1)} s`;
+      const label = j.steady ? 'analyses every frame' : j.kind && width > 104 ? `${j.kind} · ${seconds}` : seconds;
+      if (width >= label.length * small * .58 + 14)
+        out += `<text class="in" x="${(xa + 7).toFixed(1)}" y="${cy + small * .36}" font-size="${small}">${esc(label)}</text>`;
+    }
+    let sx = x1 + 12;
+    if (status.working) {       // a dot in the model's colour, beating while it works on a request
+      const beat = m.key === 'vision' ? .5 : .5 + .5 * Math.sin(performance.now() / 180);
+      out += `<circle cx="${sx + 4}" cy="${cy}" r="${(3.2 + 1.6 * beat).toFixed(1)}" fill="${m.color}" opacity="${(.6 + .4 * beat).toFixed(2)}"/>`;
+      sx += 14;
+    }
+    out += `<text x="${sx}" y="${cy + fs * .35}" font-size="${fs}"${status.working ? ' class="nm"' : ''}>${esc(status.text)}</text>`;
+  });
+
+  const readout = [];
+  TRACES.forEach((trace, row) => {
+    const top = chartsTop + row * (th + 10) + 6, base = top + th - 6, mid = (top + base) / 2;
+    const pts = work.samples.map(p => [p[0] - age, p[trace.i]]).filter(p => p[0] >= -win && p[1] !== null && p[1] !== undefined);
+    const vmax = trace.max || Math.max(20, Math.ceil(Math.max(0, ...pts.map(p => p[1])) / 5) * 5);
+    const y = v => base - Math.min(v, vmax) / vmax * (base - top);
+    out += `<line x1="${x0}" x2="${x1}" y1="${top}" y2="${top}" stroke="#262626"/>` +
+           `<line x1="${x0}" x2="${x1}" y1="${base}" y2="${base}" stroke="#474747"/>` +
+           `<text x="${x0 - 6}" y="${top + 4}" text-anchor="end" font-size="${small - 1}">${vmax}</text>` +
+           `<text x="${x0 - 6}" y="${base + 3}" text-anchor="end" font-size="${small - 1}">0</text>`;
+    for (const j of jobs) if (!j.steady)        // when a model worked, as a wash behind the line
+      out += `<rect x="${x(j.a).toFixed(1)}" y="${top}" width="${Math.max(2, x(j.b) - x(j.a)).toFixed(1)}" height="${base - top}" fill="${colorOf(j.key)}" opacity=".18"/>`;
+    let line = '', fill = '', run = [];
+    const close = () => {                       // the line breaks where readings are missing
+      if (run.length > 1) {
+        const path = run.map((p, n) => `${n ? 'L' : 'M'}${x(p[0]).toFixed(1)} ${y(p[1]).toFixed(1)}`).join('');
+        line += path;
+        fill += `${path}L${x(run[run.length - 1][0]).toFixed(1)} ${base}L${x(run[0][0]).toFixed(1)} ${base}Z`;
+      }
+      run = [];
+    };
+    for (const p of pts) { if (run.length && p[0] - run[run.length - 1][0] > 2.5) close(); run.push(p); }
+    close();
+    out += `<path d="${fill}" fill="var(--text)" opacity=".1"/>` +
+           `<path d="${line}" fill="none" stroke="var(--text)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    out += `<text x="0" y="${mid + fs * .35}" font-size="${fs}"><tspan class="nm">${wide ? trace.name : trace.short}</tspan>` +
+           (wide ? `<tspan dx="8" font-size="${small}">${trace.sub}</tspan>` : '') + '</text>';
+    const last = pts[pts.length - 1];
+    if (last) {
+      out += `<circle cx="${x(last[0]).toFixed(1)}" cy="${y(last[1]).toFixed(1)}" r="4" fill="var(--text)" stroke="var(--surface)" stroke-width="2"/>` +
+             `<text class="val" x="${x1 + 12}" y="${mid + (fs + 5) * .35}" font-size="${fs + 5}">${last[1].toFixed(trace.digits || 0)}<tspan dx="4" font-size="${small}">${trace.unit}</tspan></text>`;
+    }
+    const value = hover && hover.sample[trace.i];
+    if (value !== null && value !== undefined && hover) {
+      out += `<circle cx="${x(hover.t).toFixed(1)}" cy="${y(value).toFixed(1)}" r="4.5" fill="var(--text)" stroke="var(--surface)" stroke-width="2"/>`;
+      readout.push(`${trace.short} ${reading(value, trace)}`);
+    }
+  });
+
+  const tip = $('worktip');
+  if (hover) {
+    out += `<line x1="${x(hover.t)}" x2="${x(hover.t)}" y1="2" y2="${H - 20}" stroke="#777"/>`;
+    const busy = [...new Set(jobs.filter(j => j.a <= hover.t && hover.t <= j.b)
+      .map(j => MODELS.find(m => m.key === j.key).name + (j.kind ? ` (${j.kind})` : '')))];
+    tip.textContent = `${Math.round(-hover.t)} s ago · ${readout.join(' · ')}` + (busy.length ? ` · working: ${busy.join(', ')}` : '');
+    tip.style.display = 'block';
+    const half = tip.offsetWidth / 2 + 4;
+    tip.style.left = Math.min(Math.max(x(hover.t), half), W - half) + 'px';
+  } else tip.style.display = 'none';
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.style.height = H + 'px';
+  svg.innerHTML = out;
+}
+
+// The same figures as a table: each model, then the whole board.
+function renderWorkTable(w) {
+  const row = cells => {
+    const tr = document.createElement('tr');
+    for (const text of cells) { const td = document.createElement('td'); td.textContent = text; tr.append(td); }
+    return tr;
+  };
+  const models = $('worktable'), board = $('boardtable');
+  models.replaceChildren(); board.replaceChildren();
+  for (const m of MODELS) {
+    const info = w.models[m.key] || {}, mine = w.jobs.filter(j => j[0] === m.key);
+    const seconds = mine.reduce((sum, j) => sum + (j[3] === null ? 0 : j[3]) - Math.max(j[2], -w.window_s), 0);
+    const steady = m.key === 'vision';
+    models.append(row([`${m.name} (${modelFile(m.key) || 'not set up'})`, m.runs,
+      info.on ? `${m.runs === 'GPU' ? '≈ ' : ''}${amount(info.mb)}` : 'off',
+      info.on ? info.cores.toFixed(1) : '–',
+      steady ? 'all the time' : mine.length, steady ? '–' : seconds.toFixed(1)]));
+  }
+  if (w.memory) {
+    models.append(row(['System and everything else', '', amount(w.memory.parts.system), '', '', '']));
+    models.append(row(['Free', '', amount(w.memory.free_mb), '', '', '']));
+  }
+  for (const trace of TRACES) {
+    const values = w.samples.map(p => p[trace.i]).filter(v => v !== null && v !== undefined);
+    const show1 = v => values.length ? reading(v, trace) : '–';
+    board.append(row([`${trace.name}${trace.max ? ` (${trace.short})` : ''}`, show1(values[values.length - 1]),
+                      show1(Math.min(...values)), show1(Math.max(...values))]));
+  }
+}
+
+async function pollWork() {
+  if (!workShown()) return;
+  try {
+    const res = await fetch(API + '/api/workload', {cache: 'no-store'});
+    if (!res.ok) return;
+    work = await res.json();
+    workAt = performance.now();
+    renderMemory(work); renderWorkTable(work); renderWork();
+  } catch (e) { /* the status pill shows that the counter is unreachable */ }
+}
+const workwrap = $('workwrap');
+workwrap.addEventListener('mousemove', e => { workHover = e.clientX - workwrap.getBoundingClientRect().left; if (work) renderWork(); });
+workwrap.addEventListener('mouseleave', () => { workHover = null; if (work) renderWork(); });
+window.addEventListener('resize', () => { if (work && workShown()) { renderMemory(work); renderWork(); } });
+setInterval(pollWork, 500);
+setInterval(() => { if (work && workShown()) renderWork(); }, 125);
+// back from another tab: catch up at once instead of at the next tick
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { poll(); pollWork(); } });
 
 async function poll() {
   try {

@@ -65,6 +65,9 @@ With `web: true` the counter serves a dashboard at `http://<device-ip>:8080`:
 - occupancy, in/out totals for today, a 10-minute chart and an activity log
 - device panel (on a Jetson): frame rate, AI latency, power draw, GPU/CPU load,
   temperature and memory, read from `tegrastats`
+- **Inside the board** (on a Jetson): what each model costs in memory, and
+  when each one worked during the last minute. See
+  [Inside the board](#inside-the-board-what-each-model-costs).
 - live controls: entrance/headcount mode, privacy blur (pixelates every
   person), heatmap, trails, move the counting line by clicking two points,
   flip in/out, reset counts
@@ -155,8 +158,9 @@ Things to know:
   `POST /api/watch {"rule": "..."}` sets a rule; an empty rule clears it.
 - **Presentation view:** the button in the header (or `/#present`) gives a
   full-screen layout with large video and numbers and no controls. Keys:
-  D describe the scene, V show of hands, Z restricted zone, P privacy blur,
-  H heatmap, S skeleton, Esc exit; with voice set up, hold Space to talk.
+  D describe the scene, W inside the board, V show of hands, Z restricted
+  zone, P privacy blur, H heatmap, S skeleton, Esc exit; with voice set up,
+  hold Space to talk.
 - The model sees the clean camera frame (even when privacy blur is on in
   the dashboard), on the device only; frames are not stored.
 
@@ -199,6 +203,8 @@ Things to know:
 - `POST /api/assistant {"text": "..."}` returns one JSON object per line:
   `{"understood": ...}`, pieces of a streamed answer as `{"delta": ...}`,
   then a final object with `"done"` and the `"answer"`, or with `"error"`.
+  On a Jetson one more line follows, `{"peak_w": ...}`: the most power the
+  board drew while it worked on the request.
 - The ready-made buttons ("Describe the scene") skip the sorting step and
   go straight to the picture.
 - The last ten requests are kept in memory as text (what was asked or
@@ -280,7 +286,60 @@ Things to know:
   card before using one outside a demo.
 - `POST /api/voice/start` starts recording and `POST /api/voice/stop` ends
   it and returns the same lines as `/api/assistant`, with `{"heard": ...}`
-  first and `{"audio": "/api/voice/audio/<n>"}` (a WAV) last.
+  first and `{"audio": "/api/voice/audio/<n>"}` (a WAV) after the answer.
+
+## Inside the board (what each model costs)
+
+On a Jetson the dashboard has a panel that shows the workload of each
+model: the vision model that counts, the language model, speech-to-text and
+the voice. It is at the bottom of the page. In the presentation view press
+**W** to bring it up under a smaller video (`/#present-inside` opens that
+layout directly).
+
+- **Memory.** One bar for the board's whole memory, with a block for each
+  holder: the system, vision, the language model, speech, and what is free.
+  Switch the language model on and its block grows as it loads.
+- **The last minute.** A lane per model with a bar for each time it worked.
+  Under the lanes, on the same time axis: the board's power draw, the load
+  of its graphics processor (GPU) and of its processor (CPU). A shaded band
+  marks when a model worked, so a bump in power can be traced to its cause.
+  Hover for the readings at any moment; "Show as table" lists the figures.
+- **Under each answer**, the most power the board drew while it worked on
+  the request ("peak 15.2 W").
+
+Measured on a Jetson Orin Nano Super (7.2 GB of memory usable) with
+YOLOv8s-pose, Qwen3-VL 2B, Whisper base.en and a Piper voice:
+
+| | Memory | While it works |
+|---|---|---|
+| System and everything else | about 1.9 GB | |
+| Vision (counting, always on) | about 1.0 GB | GPU about 35% busy, board at about 7 W |
+| Language model | about 2.3 GB when loaded, 2.6 to 2.8 GB once it has answered questions about pictures | GPU at 100% for the 3 to 5 s of a question about the picture, board at 15 to 17 W; 10 to 15 W for a request without a picture |
+| Speech-to-text and voice | 0.3 GB when loaded, 0.5 GB once used | processor at about 85% for the 2 s of speech-to-text; board at about 10 W |
+| Free with everything loaded | 1.2 to 1.5 GB | |
+
+How it is measured, and what it cannot tell:
+
+- A model on the GPU has no trustworthy memory figure per program on a
+  Jetson: one tool leaves out the memory the GPU holds and another counts
+  part of it twice (0.7 and 2.8 GB for a model that took 2.1 GB). So such
+  a model is measured by how much the board's memory in use rose while it
+  loaded, and from then on its figure follows the changes in the program's
+  own memory. These figures are marked "≈". Whatever the estimate gets
+  wrong ends up in "System and everything else", never in another model.
+- "In use" is total memory less what Linux reports as available, so file
+  cache that can be dropped counts as free.
+- The GPU's load is for the whole board. How much of it each model takes is
+  not reported; the lanes show which model was working at the time.
+- The GPU's load is read about 40 times a second and averaged. A reading
+  every half second or second, which is what `tegrastats` takes, lands on
+  the same moment of each camera frame for seconds on end: a steady 35%
+  then reads anything from 5% to 70%. The dashboard's "GPU load" tile uses
+  the averaged figure too.
+- The panel costs the counter nothing measurable: it stayed at 30 frames a
+  second.
+- `GET /api/workload` returns everything the panel draws (see
+  `src/workload.py`). It answers 404 on a machine without `/proc`.
 
 ## 2. Deploying on the Jetson Orin Nano
 
@@ -407,6 +466,7 @@ src/vlm.py       "Ask the camera": questions, narration and alert rules via llam
 src/assistant.py requests in plain English: sorts them with the model, then acts
 src/voice.py     talking to it: microphone, whisper.cpp, Piper
 src/tts_worker.py  the Piper helper process started by voice.py
+src/workload.py  "Inside the board": memory per model, when each worked, board load
 src/web.py       Flask dashboard: MJPEG stream + /stats JSON
 scripts/         camera probe, TensorRT export, systemd service file
 ```

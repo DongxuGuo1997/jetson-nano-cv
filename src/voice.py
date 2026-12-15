@@ -33,8 +33,10 @@ from io import BytesIO
 
 try:
     from src.vlm import _child_setup
+    from src.workload import working
 except ImportError:  # run directly as `python src/app.py`
     from vlm import _child_setup
+    from workload import working
 
 RATE = 16000             # what Whisper expects
 MAX_RECORD_S = 10
@@ -154,6 +156,7 @@ class Voice:
         self._recording = None
         self._audio = (0, None)                # the last spoken answer: (number, WAV)
         self._speaking = threading.Lock()      # one sentence at a time
+        self.workload = None                   # set by app.py: is told whenever a speech model works
         threading.Thread(target=self._follow, daemon=True).start()
 
     @staticmethod
@@ -180,7 +183,16 @@ class Voice:
         with self._lock:
             recording = self._recording is not None and self._recording.proc.poll() is None
             return {"status": self._status, "error": self._error,
-                    "recording": recording, "max_s": MAX_RECORD_S}
+                    "recording": recording, "max_s": MAX_RECORD_S,
+                    "stt": os.path.basename(self.stt_model).rsplit(".", 1)[0],
+                    "tts": os.path.basename(self.tts_voice).rsplit(".", 1)[0]}
+
+    def pid(self, which):
+        """The process id of the speech-to-text server ("stt") or of the
+        voice ("tts"), or None while it is not running."""
+        with self._lock:
+            proc = self._stt if which == "stt" else self._tts
+        return proc.pid if proc is not None and proc.poll() is None else None
 
     def _follow(self):
         """Load the speech models when the language model is switched on,
@@ -320,8 +332,9 @@ class Voice:
             f"http://127.0.0.1:{self.stt_port}/inference", b"".join(parts),
             {"Content-Type": f"multipart/form-data; boundary={boundary}"})
         try:
-            with urllib.request.urlopen(request, timeout=60) as r:
-                reply = json.load(r)
+            with working(self.workload, "hearing"):
+                with urllib.request.urlopen(request, timeout=60) as r:
+                    reply = json.load(r)
             return clean_transcript(reply["text"])
         except (OSError, ValueError, KeyError, TypeError) as e:
             raise RuntimeError(f"Speech recognition did not answer ({e}).") from e
@@ -352,7 +365,7 @@ class Voice:
             tts = self._tts if self._status == "ready" else None
         if not text or tts is None:
             return None
-        with self._speaking:
+        with self._speaking, working(self.workload, "voice"):
             try:
                 tts.stdin.write((json.dumps({"text": text}) + "\n").encode())
                 tts.stdin.flush()

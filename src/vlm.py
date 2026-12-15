@@ -24,6 +24,11 @@ import urllib.request
 
 import cv2
 
+try:
+    from src.workload import working
+except ImportError:  # run directly as `python src/app.py`
+    from workload import working
+
 SYSTEM_PROMPT = (
     "You are looking at one frame from a live camera. Answer the question "
     "about what is visible, briefly and factually, in one or two sentences. "
@@ -102,6 +107,7 @@ class VLM:
         self._jobs = queue.Queue(maxsize=3)    # pending event narrations
         self._rule = None                      # the watch rule and its latest result
         self.on_alert = None                   # called with the rule text when it turns true
+        self.workload = None                   # set by app.py: is told whenever the model works
         threading.Thread(target=self._watch, daemon=True).start()
         threading.Thread(target=self._narrator, daemon=True).start()
         threading.Thread(target=self._rule_watcher, daemon=True).start()
@@ -132,6 +138,12 @@ class VLM:
             return {"status": self._status, "error": self._error,
                     "model": self.name, "last": self._last,
                     "watch": dict(self._rule) if self._rule else None}
+
+    def pid(self):
+        """The model server's process id, or None while it is not running."""
+        with self._lock:
+            proc = self._proc
+        return proc.pid if proc is not None and proc.poll() is None else None
 
     def start(self):
         with self._lock:
@@ -335,27 +347,28 @@ class VLM:
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/v1/chat/completions",
             json.dumps(body).encode(), {"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(request, timeout=90) as r:
-                if not stream:
-                    yield json.load(r)["choices"][0]["message"]["content"]
-                else:
-                    for raw in r:       # server-sent events: "data: {json}" lines
-                        line = raw.decode("utf-8", "replace").strip()
-                        if not line.startswith("data:"):
-                            continue
-                        payload = line[5:].strip()
-                        if payload == "[DONE]":
-                            break
-                        choices = json.loads(payload).get("choices") or [{}]
-                        piece = (choices[0].get("delta") or {}).get("content")
-                        if piece:
-                            yield piece
-        except (OSError, ValueError, KeyError, IndexError) as e:
-            raise RuntimeError(f"The model did not answer ({e}).") from e
-        finally:
-            with self._lock:
-                self._last_used = time.monotonic()
+        with working(self.workload, "language", "text" if image is None else "picture"):
+            try:
+                with urllib.request.urlopen(request, timeout=90) as r:
+                    if not stream:
+                        yield json.load(r)["choices"][0]["message"]["content"]
+                    else:
+                        for raw in r:       # server-sent events: "data: {json}" lines
+                            line = raw.decode("utf-8", "replace").strip()
+                            if not line.startswith("data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if payload == "[DONE]":
+                                break
+                            choices = json.loads(payload).get("choices") or [{}]
+                            piece = (choices[0].get("delta") or {}).get("content")
+                            if piece:
+                                yield piece
+            except (OSError, ValueError, KeyError, IndexError) as e:
+                raise RuntimeError(f"The model did not answer ({e}).") from e
+            finally:
+                with self._lock:
+                    self._last_used = time.monotonic()
 
     # --- narrating door events -------------------------------------------
     def narrate(self, frame, box, direction, on_done):
