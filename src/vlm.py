@@ -1,5 +1,6 @@
 """'Ask the camera': a small vision-language model answering questions about
-the current frame, running on the same device through llama.cpp.
+the current frame, running on the same device through llama.cpp. The same
+model sorts typed and spoken requests for the assistant (assistant.py).
 
 The counter owns a `llama-server` child process. It is started only when
 someone switches the feature on in the dashboard (the model takes ~3 GB of
@@ -276,6 +277,25 @@ class VLM:
         finally:
             self._busy.release()
 
+    def text(self, system, user, schema=None, max_tokens=60):
+        """A request without a picture, for the assistant (assistant.py).
+        Returns the reply text; raises RuntimeError with a readable message."""
+        if self._status != "ready":
+            raise RuntimeError("The model is not ready yet.")
+        if not self._busy.acquire(timeout=12):
+            raise RuntimeError("Still answering the previous question.")
+        try:
+            return "".join(self._request(None, user, max_tokens, stream=False, system=system,
+                                         temperature=0, schema=schema)).strip()
+        finally:
+            self._busy.release()
+
+    def note(self, result):
+        """Remember an exchange (question, answer, seconds, ts) as the last
+        one, which the dashboard shows."""
+        with self._lock:
+            self._last = dict(result)
+
     def _reload_if_low_memory(self):
         free = _available_mb()
         if free is None or free >= LOW_MEMORY_MB:
@@ -293,19 +313,25 @@ class VLM:
         return text, round(time.monotonic() - started, 1)
 
     def _request(self, image, question, max_tokens, stream,
-                 system=SYSTEM_PROMPT, temperature=0.2):
-        """Send one image+question to llama-server and yield the reply text:
-        in pieces as they are generated if `stream`, else in one piece.
-        Raises RuntimeError with a readable message. Caller holds self._busy."""
-        ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if not ok:
-            raise RuntimeError("Could not read the camera frame.")
+                 system=SYSTEM_PROMPT, temperature=0.2, schema=None):
+        """Send one question to llama-server, with `image` unless it is None,
+        and yield the reply text: in pieces as they are generated if
+        `stream`, else in one piece. `schema` (a JSON schema) forces the
+        reply into that shape. Raises RuntimeError with a readable message.
+        Caller holds self._busy."""
+        content = [{"type": "text", "text": question}]
+        if image is not None:
+            ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if not ok:
+                raise RuntimeError("Could not read the camera frame.")
+            content.insert(0, {"type": "image_url", "image_url": {
+                "url": "data:image/jpeg;base64," + base64.b64encode(buf).decode()}})
         body = {"max_tokens": max_tokens, "temperature": temperature, "stream": stream, "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": [
-                {"type": "image_url", "image_url": {
-                    "url": "data:image/jpeg;base64," + base64.b64encode(buf).decode()}},
-                {"type": "text", "text": question}]}]}
+            {"role": "user", "content": content}]}
+        if schema is not None:
+            body["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "reply", "strict": True, "schema": schema}}
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}/v1/chat/completions",
             json.dumps(body).encode(), {"Content-Type": "application/json"})

@@ -1,17 +1,36 @@
-"""SQLite log of line crossings, so counts survive a restart.
+"""SQLite log of events, so counts survive a restart.
 
-Only crossing events are stored (time, track number, direction) — never
-images. Use from one thread only (the main loop).
+Only events are stored (time, track number, and what happened: went in,
+went out, stepped into the restricted zone) — never images. An EventStore
+is for one thread only (the main loop); count_events() can be called from
+any thread.
 """
 
 import os
 import sqlite3
 import time
 from datetime import datetime
+from urllib.parse import quote
 
 
 def _midnight():
     return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def count_events(path, direction, start, end):
+    """How many `direction` events ("in", "out", "zone_in") were logged
+    between two Unix times. Like today's totals, it counts nothing from
+    before today's last manual reset. Opens its own read-only connection."""
+    db = sqlite3.connect(f"file:{quote(os.path.abspath(path))}?mode=ro", uri=True, timeout=2)
+    try:
+        reset = db.execute(
+            "SELECT MAX(ts) FROM events WHERE direction = 'reset' AND ts >= ?",
+            (_midnight(),)).fetchone()[0]
+        return db.execute(
+            "SELECT COUNT(*) FROM events WHERE direction = ? AND ts > ? AND ts <= ?",
+            (direction, max(start, reset or 0), end)).fetchone()[0]
+    finally:
+        db.close()
 
 
 class EventStore:

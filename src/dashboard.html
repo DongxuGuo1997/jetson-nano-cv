@@ -100,6 +100,8 @@
   #askcard .chips { margin-top: 8px; }
   #askcard .chips button { font-size: .85rem; padding: 4px 10px; border-radius: 99px; }
   #vlm-toggle[aria-pressed="true"]::before { content: ""; }
+  #talkbtn { touch-action: none; user-select: none; -webkit-user-select: none; }
+  #talkbtn.listening { background: #4a1414; border-color: var(--critical); }
   #askstatus { color: var(--muted); }
   #rulestatus { color: var(--muted); font-size: .9rem; margin-top: 6px; min-height: 1.3em; }
   #answer { margin-top: 12px; padding: 10px 12px; background: var(--raised);
@@ -187,14 +189,15 @@
       </div>
       <div id="askform" style="display:none">
         <div class="row" style="margin-top:10px">
-          <input id="question" type="text" maxlength="300" placeholder="Ask about what the camera sees…" aria-label="Question about the camera view">
+          <input id="question" type="text" maxlength="200" placeholder="Ask a question or give a command…" aria-label="Question or command for the camera">
           <button id="askbtn">Ask</button>
+          <button id="talkbtn" style="display:none" title="Hold while you speak. The board listens through the camera's microphone.">🎤 Hold to talk</button>
         </div>
         <div class="row chips">
           <button data-q="Describe the scene in one sentence.">Describe the scene</button>
           <button data-q="What is the person doing?">What is the person doing?</button>
-          <button data-q="What objects can you see?">What objects are there?</button>
-          <span class="sep" style="width:1px;height:20px;background:var(--border)"></span>
+          <button data-say="How many people came in today?">How many came in today?</button>
+          <button data-say="How hot is the board?">How hot is the board?</button>
           <button id="t-narrate" data-toggle="narrate" title="Describe each person who crosses the line or enters the zone">Narrate door events</button>
         </div>
         <div class="row" style="margin-top:12px">
@@ -258,7 +261,7 @@
     </section>
   </div>
 </main>
-<div id="keys">D describe the scene · V show of hands · Z restricted zone · P privacy blur · H heatmap · S skeleton · Esc exit</div>
+<div id="keys"><span id="key-talk" style="display:none">Hold Space to talk · </span>D describe the scene · V show of hands · Z restricted zone · P privacy blur · H heatmap · S skeleton · Esc exit</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -454,14 +457,26 @@ function renderChart(s) {
 }
 
 let asking = false;
-let live = null;     // the answer being streamed right now: {question, answer}
+let live = null;     // the request in progress: {question, answer, note, spoken, understood}
+let talk = null;     // 'starting', 'listening' or 'released' while the talk button is in use
+let talkTimer = null, audioCtx = null;
+let lastError = null;   // {question, text, until}: a failed request, shown in the presentation view for a while
+
+// the small print under an answer: how it was understood and how long it took
+function metaLine(r) {
+  if (!r.answer || !r.seconds || r.pending) return '';
+  const bits = [];
+  if (r.understood) bits.push(`Understood as: ${r.understood}`);
+  if (r.stt_s !== undefined) bits.push(`heard in ${r.stt_s} s`);
+  bits.push(`answered in ${r.seconds} s`);
+  return bits.join(' · ') + ' · all on this board, no cloud.';
+}
 function showAnswer(r) {
   const box = $('answer');
   box.style.display = 'block';
-  box.querySelector('.q').textContent = r.question || '';
-  box.querySelector('.a').textContent = r.answer || r.error || (r.pending ? 'Looking at the current frame…' : '');
-  box.querySelector('.meta').textContent = (r.answer && r.seconds && !r.pending)
-    ? `Answered in ${r.seconds} s by a language model running on this board.` : '';
+  box.querySelector('.q').textContent = (r.spoken && r.question ? '🎤 ' : '') + (r.question || '');
+  box.querySelector('.a').textContent = r.answer || r.error || r.note || '';
+  box.querySelector('.meta').textContent = metaLine(r);
 }
 function renderVlm(s) {
   const v = s.vlm;
@@ -472,11 +487,20 @@ function renderVlm(s) {
   $('vlm-toggle').setAttribute('aria-pressed', on);
   $('askform').style.display = v.status === 'ready' ? '' : 'none';
   $('askbtn').disabled = asking;
-  const name = languageName(v.model);
-  $('askstatus').textContent = asking ? (live && live.answer ? 'Answering…' : 'Looking at the current frame…') : ({
+  const name = languageName(v.model), voice = s.voice;
+  const voiceReady = !!voice && voice.status === 'ready' && v.status === 'ready';
+  $('talkbtn').style.display = $('key-talk').style.display = voiceReady ? '' : 'none';
+  $('talkbtn').disabled = asking;
+  $('talkbtn').classList.toggle('listening', talk === 'listening');
+  $('talkbtn').textContent = talk === 'listening' ? '● Listening… let go to send' : '🎤 Hold to talk';
+  const voiceNote = !voice ? '' : voice.status === 'ready' ? ' · voice ready'
+    : voice.status === 'loading' ? ' · voice loading…'
+    : voice.status === 'error' ? ` · voice unavailable: ${voice.error}` : '';
+  $('askstatus').textContent = talk === 'listening' ? 'Listening through the camera’s microphone…'
+    : asking ? (live && live.answer ? 'Answering…' : (live && live.note) || 'Working…') : ({
     off: `Loads a vision-language model (${name}) onto this board. Takes about 30 seconds.`,
     loading: 'Loading the model onto the GPU… about 30 seconds.',
-    ready: `Ready · ${name} · runs on this board, no cloud`,
+    ready: `Ready · ${name} · runs on this board, no cloud${voiceNote}`,
     error: `Could not start: ${v.error || 'unknown error'}`})[v.status];
   if (v.last && !asking && $('answer').style.display !== 'block') showAnswer(v.last);
 
@@ -496,7 +520,9 @@ function renderLatest(s) {
   const useCap = cap && (!v.last || cap.caption_ts > v.last.ts);
   let title = 'On-board language model', text, meta = '';
   const w = v.watch;
-  if (asking && live) { title = live.question; text = live.answer || 'Looking at the current frame…'; }
+  if (talk === 'listening') { title = '🎤 Listening…'; text = 'Speak now, and let go of the space bar when you are done.'; }
+  else if (asking && live) { title = live.question || '🎤 Voice request'; text = live.answer || live.note || ''; }
+  else if (lastError && Date.now() < lastError.until) { title = lastError.question || '🎤 Voice request'; text = lastError.text; }
   else if (w && w.active) {
     title = '⚠ Alert'; text = w.rule;
     meta = `Seen at ${clock(w.since)} by the language model on this board · no cloud`;
@@ -505,9 +531,12 @@ function renderLatest(s) {
     text = cap.caption; meta = `${clock(cap.ts)} · described by a language model on this board`;
   } else if (v.last) {
     title = v.last.question; text = v.last.answer;
-    meta = `Answered in ${v.last.seconds} s on this board · no cloud`;
+    meta = (v.last.understood ? `Understood as: ${v.last.understood} · ` : '') +
+           `answered in ${v.last.seconds} s on this board · no cloud`;
   } else {
-    text = v.status === 'ready' ? 'Ready. Press D to describe the scene.'
+    text = v.status === 'ready' ? (s.voice && s.voice.status === 'ready'
+             ? 'Ready. Hold the space bar and ask something, or press D to describe the scene.'
+             : 'Ready. Press D to describe the scene.')
          : v.status === 'loading' ? 'Loading the language model…'
          : 'Language model is off. Press D to switch it on.';
   }
@@ -533,42 +562,52 @@ document.addEventListener('keydown', e => {
   if (!document.body.classList.contains('present') || !state || e.metaKey || e.ctrlKey || e.altKey) return;
   const key = e.key.toLowerCase(), set = state.settings;
   if (key === 'escape') setPresent(false);
+  else if (key === ' ') { e.preventDefault(); if (!e.repeat) talkStart(); }
   else if (key === 'p') post('/api/settings', {privacy: !set.privacy});
   else if (key === 'h') post('/api/settings', {heatmap: !set.heatmap});
   else if (key === 's') post('/api/settings', {skeleton: !set.skeleton});
   else if (key === 'v' && state.info.pose) post('/api/settings', {hands: !set.hands});
   else if (key === 'z') post('/api/settings', {zone_on: !set.zone_on});
   else if (key === 'd' && state.vlm) {
-    if (state.vlm.status === 'ready') ask('Describe the scene in one sentence.');
+    if (state.vlm.status === 'ready') ask('Describe the scene in one sentence.', true);
     else if (state.vlm.status !== 'loading') post('/api/vlm', {on: true});
   }
 });
+document.addEventListener('keyup', e => { if (e.key === ' ') talkStop(); });
 if (location.hash === '#present') {      // open straight into the layout; full screen needs a click
   document.body.classList.add('present');
   $('present-btn').textContent = 'Exit presentation';
 }
 
-async function ask(question) {
-  question = (question || '').trim();
-  if (!question || asking) return;
+// Sends a request to the board and follows the reply as it arrives, one JSON
+// object per line: what was heard and understood, pieces of the answer, the
+// finished answer (or an error), and for a spoken request the audio to play.
+async function follow(path, body, live0) {
   asking = true;
-  live = {question, answer: ''};
-  $('question').value = question;
-  showAnswer({question, pending: true});
-  if (state) { renderVlm(state); renderLatest(state); }
+  live = {answer: '', ...live0};
+  const redraw = () => { if (state) { renderVlm(state); renderLatest(state); } };
+  showAnswer({...live, pending: true});
+  redraw();
   let final = null;
-  const handle = line => {          // one JSON object per line from the server
+  const handle = line => {
     if (!line.trim()) return;
     const msg = JSON.parse(line);
-    if (msg.delta) {
-      live.answer += msg.delta;
-      showAnswer({question, answer: live.answer, pending: true});
-      if (state) { renderVlm(state); renderLatest(state); }
-    } else final = msg;
+    if (msg.audio) { playAudio(msg.audio); return; }
+    if (msg.done || msg.error) {
+      final = msg;
+      lastError = msg.error ? {question: live.question, text: msg.error, until: Date.now() + 8000} : null;
+      showAnswer({question: live.question, spoken: live.spoken, ...final});
+      return;
+    }
+    if (msg.heard) { live.question = msg.heard; live.note = 'Working out what you asked…'; }
+    if (msg.understood) { live.understood = msg.understood; live.note = `${msg.understood}…`; }
+    if (msg.delta) live.answer += msg.delta;
+    showAnswer({...live, pending: true});
+    redraw();
   };
   try {
-    const res = await fetch(API + '/api/ask/stream', {method: 'POST',
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question})});
+    const res = await fetch(API + path, {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
     const reader = res.body.getReader(), decoder = new TextDecoder();
     let buffer = '';
     for (;;) {
@@ -581,18 +620,92 @@ async function ask(question) {
     handle(buffer);
   } catch (e) {
     final = final || {error: 'The request failed.'};
+    showAnswer({question: live.question, spoken: live.spoken, ...final});
   }
-  if (!final) final = live.answer ? {answer: live.answer} : {error: 'The answer was cut off.'};
-  showAnswer({question, ...final});
+  if (!final) showAnswer({question: live.question, spoken: live.spoken,
+                          ...(live.answer ? {answer: live.answer} : {error: 'The answer was cut off.'})});
   asking = false;
   live = null;
   poll();
 }
+
+// A typed request goes through the assistant, which works out whether it is a
+// question about the picture, about the counts, or a command. `direct` skips
+// that step for the ready-made questions about the picture.
+function ask(question, direct) {
+  question = (question || '').trim();
+  if (!question || asking) return;
+  $('question').value = question;
+  if (direct || !state || !state.assistant)
+    follow('/api/ask/stream', {question}, {question, note: 'Looking at the current frame…'});
+  else follow('/api/assistant', {text: question}, {question, note: 'Working out what you asked…'});
+}
+
+// Talking: the board records from its own microphone while the button (or, in
+// the presentation view, the space bar) is held, and answers out loud through
+// this browser. The page itself never touches a microphone.
+async function playAudio(url) {
+  try {
+    const data = await (await fetch(API + url, {cache: 'no-store'})).arrayBuffer();
+    const sound = audioCtx.createBufferSource();
+    sound.buffer = await audioCtx.decodeAudioData(data);
+    sound.connect(audioCtx.destination);
+    sound.start();
+  } catch (e) { /* the answer is on screen anyway */ }
+}
+function redrawTalk() { if (state) { renderVlm(state); renderLatest(state); } }
+async function talkStart() {
+  const ready = state && state.voice && state.voice.status === 'ready' && state.vlm && state.vlm.status === 'ready';
+  if (talk || asking || !ready) return;
+  talk = 'starting';
+  try {       // sound may only be started from a key press or click, so wake it up now
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx.resume();
+  } catch (e) { /* no sound in this browser; text still works */ }
+  let started;
+  try {
+    started = await (await fetch(API + '/api/voice/start', {method: 'POST'})).json();
+  } catch (e) { started = {error: 'The board did not answer.'}; }
+  if (started.error) {
+    talk = null;
+    lastError = {question: '', text: started.error, until: Date.now() + 8000};
+    showAnswer({error: started.error}); redrawTalk(); return;
+  }
+  if (talk === 'released') { talk = null; talkSend(); return; }   // let go before it began
+  talk = 'listening';
+  talkTimer = setTimeout(talkStop, (started.max_s || 10) * 1000);  // the recording ends by itself
+  redrawTalk();
+}
+function talkStop() {
+  if (talk === 'starting') { talk = 'released'; return; }
+  if (talk !== 'listening') return;
+  clearTimeout(talkTimer);
+  talk = null;
+  talkSend();
+}
+function talkSend() {
+  follow('/api/voice/stop', {}, {question: '', spoken: true, note: 'Turning speech into text…'});
+}
+const talkbtn = $('talkbtn');
+talkbtn.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  try { talkbtn.setPointerCapture(e.pointerId); } catch (err) { /* synthetic event */ }
+  talkStart();
+});
+talkbtn.addEventListener('pointerup', talkStop);
+talkbtn.addEventListener('pointercancel', talkStop);
+talkbtn.addEventListener('contextmenu', e => e.preventDefault());
+talkbtn.addEventListener('keydown', e => {
+  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!e.repeat) talkStart(); }
+});
+talkbtn.addEventListener('keyup', e => { if (e.key === 'Enter') talkStop(); });
+
 $('vlm-toggle').addEventListener('click', () =>
   post('/api/vlm', {on: $('vlm-toggle').getAttribute('aria-pressed') !== 'true'}));
 $('askbtn').addEventListener('click', () => ask($('question').value));
 $('question').addEventListener('keydown', e => { if (e.key === 'Enter') ask($('question').value); });
-document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => ask(b.dataset.q)));
+document.querySelectorAll('[data-q]').forEach(b => b.addEventListener('click', () => ask(b.dataset.q, true)));
+document.querySelectorAll('[data-say]').forEach(b => b.addEventListener('click', () => ask(b.dataset.say)));
 function toggleRule() {
   const watching = state && state.vlm && state.vlm.watch;
   if (watching) post('/api/watch', {rule: ''});

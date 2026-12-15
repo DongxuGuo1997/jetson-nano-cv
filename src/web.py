@@ -1,4 +1,5 @@
-"""Web dashboard: live MJPEG stream, stats, device telemetry and controls.
+"""Web dashboard: live video, stats, device telemetry, controls, and the
+assistant (typed or spoken requests).
 
 Meant for running headless on the Jetson — open http://<jetson-ip>:<port>
 from any browser on the same network. Set `web_password` in config.yaml to
@@ -25,9 +26,11 @@ JPEG_QUALITY = 78
 
 class Dashboard:
     def __init__(self, port=8080, runtime=None, telemetry=None, info=None, events=(),
-                 password=None, vlm=None):
+                 password=None, vlm=None, assistant=None, voice=None):
         self.port = port
         self._vlm = vlm
+        self._assistant = assistant
+        self._voice = voice
         self._password = str(password) if password else None
         self._runtime = runtime
         self._telemetry = telemetry
@@ -122,6 +125,8 @@ class Dashboard:
                 "telemetry": telemetry,
                 "info": self._info,
                 "vlm": self._vlm.state() if self._vlm else None,
+                "assistant": self._assistant is not None,
+                "voice": self._voice.state() if self._voice else None,
             }
 
     def start(self):
@@ -232,9 +237,7 @@ class Dashboard:
             if self._vlm is None:
                 return as_json({"error": "no vision-language model is configured"}, 409)
             question = (request.get_json(silent=True) or {}).get("question")
-            lines = (json.dumps(part) + "\n" for part in self._vlm.ask_stream(question))
-            return Response(lines, mimetype="application/x-ndjson",
-                            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+            return as_lines(self._vlm.ask_stream(question))
 
         @app.route("/api/ask", methods=["POST"])
         def ask():
@@ -243,6 +246,52 @@ class Dashboard:
             question = (request.get_json(silent=True) or {}).get("question")
             result = self._vlm.ask(question)      # blocks for a few seconds
             return as_json(result, 200 if "answer" in result else 409)
+
+        def as_lines(parts):
+            """A reply that arrives piece by piece: one JSON object per line."""
+            return Response((json.dumps(part) + "\n" for part in parts),
+                            mimetype="application/x-ndjson",
+                            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+        @app.route("/api/assistant", methods=["POST"])
+        def assistant():
+            """A request in plain English, e.g. {"text": "How many people came
+            in today?"} or {"text": "Turn on privacy blur"}. The reply arrives
+            as lines: {"understood": ...}, {"delta": ...} pieces of a streamed
+            answer, then a final object with "done" or "error"."""
+            if self._assistant is None:
+                return as_json({"error": "no language model is configured"}, 409)
+            text = (request.get_json(silent=True) or {}).get("text")
+            with self._cond:
+                stats = dict(self._stats)
+            return as_lines(self._assistant.handle(text, stats))
+
+        @app.route("/api/voice/start", methods=["POST"])
+        def voice_start():
+            """The talk button went down: the board starts recording from
+            its microphone (10 seconds at most)."""
+            if self._voice is None:
+                return as_json({"error": "voice is not configured"}, 409)
+            result = self._voice.start_recording()
+            return as_json(result, 200 if result.get("ok") else 409)
+
+        @app.route("/api/voice/stop", methods=["POST"])
+        def voice_stop():
+            """The talk button came up: the recording is turned into text and
+            handled like a typed request. Same lines as /api/assistant, with
+            {"heard": ...} first and {"audio": url} last (the spoken answer)."""
+            if self._voice is None or self._assistant is None:
+                return as_json({"error": "voice is not configured"}, 409)
+            with self._cond:
+                stats = dict(self._stats)
+            return as_lines(self._voice.converse(self._assistant, stats))
+
+        @app.route("/api/voice/audio/<int:number>")
+        def voice_audio(number):
+            audio = self._voice.audio(number) if self._voice else None
+            if audio is None:
+                return Response("no such audio", status=404)
+            return Response(audio, mimetype="audio/wav", headers={"Cache-Control": "no-store"})
 
         thread = threading.Thread(
             target=lambda: app.run(host="0.0.0.0", port=self.port,

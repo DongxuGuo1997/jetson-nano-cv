@@ -17,6 +17,7 @@ import yaml
 from ultralytics import YOLO
 
 try:
+    from src.assistant import Assistant
     from src.capture import open_source
     from src.counter import LineCounter
     from src.hands import HandCounter
@@ -25,9 +26,11 @@ try:
     from src.store import EventStore
     from src.telemetry import Telemetry, device_name
     from src.vlm import VLM
+    from src.voice import Voice
     from src.web import Dashboard
     from src.zone import ZoneWatch
 except ImportError:  # run directly as `python src/app.py`
+    from assistant import Assistant
     from capture import open_source
     from counter import LineCounter
     from hands import HandCounter
@@ -36,6 +39,7 @@ except ImportError:  # run directly as `python src/app.py`
     from store import EventStore
     from telemetry import Telemetry, device_name
     from vlm import VLM
+    from voice import Voice
     from web import Dashboard
     from zone import ZoneWatch
 
@@ -125,12 +129,16 @@ def main():
 
     runtime = Runtime(cfg)
     settings, version = runtime.get()
-    store = EventStore(cfg.get("db_path", "data/counter.db"))
+    db_path = cfg.get("db_path", "data/counter.db")
+    store = EventStore(db_path)
     counter = make_counter(settings, *store.totals_today())
     overlay = Overlay()
     telemetry = Telemetry()
     telemetry.start()
     vlm = VLM.from_config(cfg)
+    # typed and spoken requests; both lean on the language model
+    assistant = Assistant(vlm, runtime, db_path, telemetry, pose) if vlm else None
+    voice = Voice.from_config(cfg, vlm)
 
     dashboard = None
     if cfg.get("web", False):
@@ -140,7 +148,8 @@ def main():
             "pose": pose,
             "runtime": "TensorRT" if model_name.endswith(".engine") else "PyTorch",
             "tracker": cfg.get("tracker", "bytetrack.yaml").removesuffix(".yaml"),
-        }, events=store.recent(), password=cfg.get("web_password"), vlm=vlm)
+        }, events=store.recent(), password=cfg.get("web_password"), vlm=vlm,
+            assistant=assistant, voice=voice)
         dashboard.start()
         if vlm is not None:       # a watch rule became true: put it in the activity log
             vlm.on_alert = lambda rule: dashboard.add_event(
@@ -248,6 +257,8 @@ def main():
                     kind, seconds = change
                     if kind == "enter":
                         record = {"ts": time.time(), "id": tid, "dir": "zone_in"}
+                        # logged so "how many times today?" can be answered
+                        store.add(tid, "zone_in", counter.occupancy, record["ts"])
                         if dashboard and vlm is not None and settings.get("narrate", True):
                             vlm.narrate(frame, (x1, y1, x2, y2), "zone",
                                         lambda text, r=record: dashboard.caption(r, text))
@@ -298,6 +309,8 @@ def main():
     finally:
         cap.release()
         telemetry.stop()
+        if voice is not None:
+            voice.stop()
         if vlm is not None:
             vlm.stop()
         store.close()

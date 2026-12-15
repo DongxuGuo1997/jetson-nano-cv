@@ -77,14 +77,17 @@ With `web: true` the counter serves a dashboard at `http://<device-ip>:8080`:
   shows an alert with how long they have been there, and entering and
   leaving are written to the activity log. A person is inside when the
   bottom-centre of their box (their feet) is inside the outline, so draw
-  the zone on the floor. Zone events are kept in memory only.
+  the zone on the floor. The activity log's zone lines are kept in memory
+  only; each entry into the zone is also written to the event log (time and
+  track number), so the assistant can say how often it happened today.
 
 If the camera is unplugged (or missing at start), the counter keeps
 running, the dashboard shows "Camera disconnected", and it picks the camera
 up again when it is plugged back in.
 
-Crossing events are logged to `data/counter.db` (time, track number,
-direction — never images), so today's totals survive a restart. The
+Crossings and entries into the restricted zone are logged to
+`data/counter.db` (time, track number, what happened — never images), so
+today's totals survive a restart. The
 dashboard has no login by default: anyone who can reach the port can watch
 the stream and change these settings. Set `web_password` in `config.yaml`
 to require one (any user name, that password). It is sent unencrypted over
@@ -153,9 +156,126 @@ Things to know:
 - **Presentation view:** the button in the header (or `/#present`) gives a
   full-screen layout with large video and numbers and no controls. Keys:
   D describe the scene, V show of hands, Z restricted zone, P privacy blur,
-  H heatmap, S skeleton, Esc exit.
+  H heatmap, S skeleton, Esc exit; with voice set up, hold Space to talk.
 - The model sees the clean camera frame (even when privacy blur is on in
   the dashboard), on the device only; frames are not stored.
+
+## Ask or tell it in plain English (the assistant)
+
+With the language model on, the box in the "Ask the camera" card takes any
+request, not only questions about the picture:
+
+| You type (or say) | What happens |
+| --- | --- |
+| "How many people came in today?" · "How many left after 3 pm?" · "How many came in during the last hour?" · "How many times did someone step into the restricted zone?" | counted from the event log |
+| "How many people are inside?" · "Is the room empty?" | the counter's current numbers |
+| "How hot is the board?" · "How much power are you using?" | the device panel's readings |
+| "Turn on privacy blur" · "Hide the skeletons" · "Start a show of hands" · "Turn the restricted zone on" | the same switches as the buttons |
+| "Switch to headcount mode" | changes the counting mode |
+| "Alert me when someone is holding a cup" · "Stop watching" | sets or clears the alert rule |
+| "What can you see?" · "Is there a cup on the table?" | a question about the picture, as before |
+
+How it works (`src/assistant.py`): the language model is asked two small
+things, first which kind of request this is, then that kind's details (which
+event, which times, which switch). llama-server forces each reply into a
+fixed JSON shape, so it always parses. Ordinary code then does the work and
+words the answer; times ("after 3 pm", "this morning", "in the last hour")
+are worked out in code too. The model never runs anything itself and can
+only choose among these kinds. Resetting the counts and moving the counting
+line are deliberately not among them.
+
+Under each answer the page shows what was understood ("Understood as:
+Count · left · since 15:00"), so a wrong reading is visible.
+
+Measured on the Orin Nano with Qwen3-VL 2B: of 58 phrasings the model had
+not been shown, 57 were understood correctly, kind and details (as were all
+16 phrasings that appear in its prompts). A typed request takes 0.6 to
+2.6 s; a question about the picture 4 to 5 s. It is a 2B model: expect it
+to misread a request now and then.
+
+Things to know:
+
+- English only, and counts are for today only ("yesterday" is refused).
+- `POST /api/assistant {"text": "..."}` returns one JSON object per line:
+  `{"understood": ...}`, pieces of a streamed answer as `{"delta": ...}`,
+  then a final object with `"done"` and the `"answer"`, or with `"error"`.
+- The ready-made buttons ("Describe the scene") skip the sorting step and
+  go straight to the picture.
+
+## Talk to it (optional voice)
+
+With a `voice:` block in `config.yaml` as well, the card gets a **Hold to
+talk** button. Hold it, wait for "Listening", ask out loud, let go. The
+board records from its own microphone (a USB camera usually has one), turns
+the speech into text, handles it like a typed request, and speaks the
+answer, which the browser plays. In the presentation view, hold the space
+bar instead. Everything runs on the device; no audio leaves it, and a
+recording is never written to disk (it stays in memory until it has been
+turned into text).
+
+Speech-to-text is [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s
+`whisper-server` with the small English model; text-to-speech is
+[Piper](https://github.com/OHF-Voice/piper1-gpl). Both run on the CPU, so
+the GPU stays with the counter and the language model. Setup on the Jetson
+(no sudo, about 5 minutes, 0.5 GB of disk):
+
+```bash
+# speech-to-text: a CPU build of whisper.cpp and its English "base" model (141 MB)
+cd ~/llm && export PATH=$HOME/llm/venv/bin:$PATH     # cmake, from the set-up above
+git clone --depth 1 https://github.com/ggml-org/whisper.cpp && cd whisper.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF
+cmake --build build -j4 --target whisper-server
+bash models/download-ggml-model.sh base.en
+
+# text-to-speech: Piper in a virtual environment of its own, and one voice (60 MB)
+mkdir -p ~/llm/voice && cd ~/llm/voice
+python3 -m venv venv && venv/bin/pip install piper-tts
+venv/bin/python -m piper_tts.download_voices en_US-lessac-medium
+
+arecord -l      # the microphone must be listed here (alsa-utils; user in the audio group)
+```
+
+Then uncomment the `voice:` block in `config.yaml` and restart the counter.
+Piper gets its own environment so that installing it cannot disturb the
+counter's packages; the counter starts it as a helper process
+(`src/tts_worker.py`).
+
+Measured on the Orin Nano, with the counter and the language model running:
+
+- From letting go of the button, a count or a command is answered on screen
+  after 2.7 to 4.4 s (3.4 s on average) and spoken 0.1 to 0.5 s later: about
+  2.1 s to turn the speech into text, 0.5 to 2.2 s to understand and act,
+  and 0.1 to 0.5 s to make the speech. A question about the picture takes about
+  7 s. The counter stayed at 30 fps throughout.
+- The speech models take about 320 MB of memory and are loaded and unloaded
+  together with the language model. With everything loaded, about 1.5 GB of
+  the 8 GB was still free.
+- Speech recognition got 39 of 40 test sentences word for word (clean,
+  with background noise, quiet and distant, and starting late), and
+  returned nothing for silence and plain noise. **Those sentences were
+  synthetic speech.** Expect real voices, accents and a busy room to do
+  worse; that has not been measured.
+
+Things to know:
+
+- The microphone is the board's, not the browser's: browsers allow
+  microphone access only on HTTPS pages, and the dashboard is plain HTTP.
+  So speak towards the camera, not the laptop.
+- The answer is played by the browser showing the dashboard (the board has
+  no speaker). Browsers only let a page make sound after a click or key
+  press on it, which holding the button is.
+- A recording is at most 10 seconds. Whisper is run with half its usual
+  audio window (`AUDIO_CTX` in `src/voice.py`), which halves the time per
+  request at the same measured accuracy.
+- English only. `mic: auto` picks the first USB microphone; set an ALSA
+  name from `arecord -L` to use another.
+- Licences: whisper.cpp is MIT. Piper is GPL-3.0; it is installed
+  separately and is not part of this repository. Piper voices carry the
+  terms of the recordings they were trained on, so check the voice's model
+  card before using one outside a demo.
+- `POST /api/voice/start` starts recording and `POST /api/voice/stop` ends
+  it and returns the same lines as `/api/assistant`, with `{"heard": ...}`
+  first and `{"audio": "/api/voice/audio/<n>"}` (a WAV) last.
 
 ## 2. Deploying on the Jetson Orin Nano
 
@@ -257,6 +377,8 @@ Everything lives in `config.yaml`:
 | `zone` / `zone_on` | restricted zone corners, `[[x, y], ...]` in 0..1 coords, and whether it starts switched on |
 | `conf` / `imgsz` | detection confidence threshold / inference size |
 | `headless` | disable the local video window |
+| `vlm` | optional block: the language model for "Ask the camera" and the assistant |
+| `voice` | optional block: talking to the assistant (needs `vlm`) |
 | `web` / `web_port` | browser dashboard (live video, controls, JSON `/stats`; MJPEG video for other tools at `/stream`) |
 
 **Placing the line:** open the dashboard, look at where people pass through
@@ -277,6 +399,9 @@ src/counter.py   line-crossing counter (side-of-line sign flips per track)
 src/hands.py     show of hands: raised-hand detection from pose joints
 src/zone.py      restricted zone: who is inside, and for how long
 src/vlm.py       "Ask the camera": questions, narration and alert rules via llama.cpp
+src/assistant.py requests in plain English: sorts them with the model, then acts
+src/voice.py     talking to it: microphone, whisper.cpp, Piper
+src/tts_worker.py  the Piper helper process started by voice.py
 src/web.py       Flask dashboard: MJPEG stream + /stats JSON
 scripts/         camera probe, TensorRT export, systemd service file
 ```

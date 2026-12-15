@@ -72,6 +72,20 @@ web_password: ""
 #   port: 8090
 #   idle_minutes: 10
 
+# Voice: hold the dashboard's talk button, ask out loud, and hear the answer.
+# Speech is recorded by this device's own microphone (the USB camera has
+# one), turned into text by whisper.cpp and answered through a Piper voice,
+# all on the device's CPU. Needs the vlm: block above; loaded and unloaded
+# together with that model. See README for the set-up.
+# voice:
+#   enabled: true
+#   stt_server: ~/llm/whisper.cpp/build/bin/whisper-server
+#   stt_model: ~/llm/whisper.cpp/models/ggml-base.en.bin
+#   stt_port: 8092
+#   tts_python: ~/llm/voice/venv/bin/python     # the Python that has piper-tts
+#   tts_voice: ~/llm/voice/en_US-lessac-medium.onnx
+#   mic: auto     # first USB microphone; or a name from `arecord -L`
+
 # With the model on, describe each person who crosses the line in one
 # sentence (shown in the dashboard's activity log; not saved to the database)
 narrate: true
