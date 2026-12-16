@@ -62,7 +62,8 @@ web_password: ""
 # "Ask the camera": a small vision-language model answering questions about
 # the current frame, on the device, through llama.cpp's llama-server. Remove
 # the block (or set enabled: false) to hide the feature. The model is loaded
-# only when switched on in the dashboard and unloaded after idle_minutes.
+# when the counter starts (autostart: false leaves that to the dashboard's
+# switch) and unloaded after idle_minutes without a request.
 # See README for how to build llama.cpp and fetch the model.
 # vlm:
 #   enabled: true
@@ -71,6 +72,7 @@ web_password: ""
 #   mmproj: ~/llm/models/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf
 #   port: 8090
 #   idle_minutes: 10
+#   autostart: true      # false: load only when switched on in the dashboard
 
 # Voice: hold the dashboard's talk button, ask out loud, and hear the answer.
 # Speech is recorded by this device's own microphone (the USB camera has

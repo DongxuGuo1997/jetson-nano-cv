@@ -72,7 +72,7 @@ and talks to them over localhost or pipes:
 
 | Process | Started | Talks over | Why a separate process |
 |---|---|---|---|
-| `llama-server` | when the language model is switched on; stopped after 10 idle minutes | HTTP on 127.0.0.1:8090 | It holds about 2.5 GB. A child can be unloaded completely, and is the first thing the kernel kills if memory runs out (`oom_score_adj` 900), so the counter survives. |
+| `llama-server` | when the counter starts, or when the language model is switched on again; stopped after 10 idle minutes | HTTP on 127.0.0.1:8090 | It holds about 2.5 GB. A child can be unloaded completely, and is the first thing the kernel kills if memory runs out (`oom_score_adj` 900), so the counter survives. |
 | `whisper-server` | together with the language model | HTTP on 127.0.0.1:8092 | Keeps the model loaded between requests. |
 | `tts_worker.py` | together with the language model | stdin and stdout pipes | Piper is installed in its own Python environment, apart from the counter's. |
 | `arecord` | on each press of the talk button | a pipe of raw samples | The simplest way to record from ALSA without another Python dependency. |
@@ -227,9 +227,13 @@ steadied the same way as everything else: 4 frames up to start counting,
 
 ### 4.7 The language model (`src/vlm.py`)
 
-**Lifecycle.** The model is loaded only when someone switches it on (it
-takes about 25 seconds) and unloaded after 10 minutes without use. The
-counter polls `/health` until the server is ready.
+**Lifecycle.** The model is loaded when the counter starts, five seconds
+after the vision model is ready (it takes about 25 seconds), and unloaded
+after 10 minutes without use; the dashboard's switch loads it again. The
+wait keeps the two from loading together, because "Inside the board"
+measures each model's memory by the rise while it loads. `autostart: false`
+leaves loading to the switch. The counter polls `/health` until the server
+is ready.
 
 **Flags that matter on a Jetson**, following NVIDIA's guidance for memory
 shared by CPU and GPU: `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1`, all layers on

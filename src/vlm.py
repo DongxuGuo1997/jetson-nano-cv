@@ -93,6 +93,9 @@ class VLM:
         self.ctx_size = int(cfg.get("ctx_size", 4096))
         self.max_tokens = int(cfg.get("max_tokens", 120))
         self.idle_s = float(cfg.get("idle_minutes", 10)) * 60
+        # load the model when the counter starts (app.py does it), not only
+        # when someone switches it on in the dashboard
+        self.autostart = bool(cfg.get("autostart", True))
         self.log_path = expand(cfg.get("log", "data/vlm.log"))
         self.name = os.path.basename(self.model).removesuffix(".gguf")
 

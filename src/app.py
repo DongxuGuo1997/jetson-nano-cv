@@ -47,6 +47,10 @@ except ImportError:  # run directly as `python src/app.py`
 
 WHITE = (240, 240, 240)
 VISION_READY_FRAMES = 60    # by then the vision model is loaded and its memory has stopped growing
+# The language model, when it starts by itself (`autostart`), waits this long
+# after the vision model is ready: "Inside the board" measures a model's
+# memory by the rise while it loads, so the two must not load together.
+VLM_START_AFTER_S = 5
 
 
 def parse_args():
@@ -178,6 +182,7 @@ def main():
     today = date.today()
     camera_ok = True
     last_loop = last_log = last_sample = time.monotonic()
+    vlm_start_at = None         # when to switch the language model on by itself
     try:
         while True:
             t_read = time.monotonic()
@@ -319,6 +324,11 @@ def main():
             frames += 1
             if frames == VISION_READY_FRAMES:
                 workload.vision_ready()
+                if vlm is not None and vlm.autostart:
+                    vlm_start_at = now + VLM_START_AFTER_S
+            if vlm_start_at is not None and now >= vlm_start_at:
+                vlm_start_at = None
+                vlm.start()
             if args.max_frames and frames >= args.max_frames:
                 break
     except KeyboardInterrupt:

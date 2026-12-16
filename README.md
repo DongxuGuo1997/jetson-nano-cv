@@ -128,8 +128,11 @@ Then uncomment the `vlm:` block in `config.yaml` and restart the counter.
 
 Things to know:
 
-- The model is loaded only when switched on in the dashboard (about 30 s)
-  and unloaded after `idle_minutes` without a question. It takes roughly
+- The model is loaded when the counter starts, a few seconds after the
+  camera's first pictures (about 30 s), and unloaded after `idle_minutes`
+  without a request; the dashboard's switch turns it on again. With
+  `autostart: false` in the `vlm:` block it is loaded only when switched
+  on in the dashboard. It takes roughly
   2.5-3 GB of the Orin Nano's 8 GB shared memory, leaving about 1 GB free
   next to the pose model, and power rises from about 7 W to about 16 W
   while it is answering.
@@ -308,7 +311,7 @@ layout directly).
 
 - **Memory.** One bar for the board's whole memory, with a block for each
   holder: the system, vision, the language model, speech, and what is free.
-  Switch the language model on and its block grows as it loads.
+  The language model's block grows as it loads.
 - **The last minute.** A lane per model with a bar for each time it worked.
   Under the lanes, on the same time axis: the board's power draw, the load
   of its graphics processor (GPU) and of its processor (CPU). A shaded band
