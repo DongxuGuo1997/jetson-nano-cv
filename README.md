@@ -13,6 +13,8 @@ Two modes (set `mode:` in `config.yaml`):
 
 No faces, no identities — it only counts bodies, which keeps it GDPR-clean.
 
+How it is built, part by part, and why: [TECHNICAL.md](TECHNICAL.md).
+
 ## 1. Quickstart on a PC (no camera needed)
 
 USB cameras aren't directly usable from WSL2, so test with a video file
