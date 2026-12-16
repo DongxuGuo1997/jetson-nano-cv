@@ -280,6 +280,14 @@ Things to know:
   request at the same measured accuracy.
 - English only. `mic: auto` picks the first USB microphone; set an ALSA
   name from `arecord -L` to use another.
+- Speak up. A recording whose sound level is under `min_level` (1000 unless
+  set in the `voice:` block) is answered with "That was too quiet" and
+  never reaches the models, because Whisper makes up words for
+  near-silence: a quiet room came back as "Thank you." and "Okay.". Clear
+  speech near the camera measured 5000 to 6000 and a room with nobody
+  speaking 200 to 550. Each spoken request's level is listed under
+  `assistant.recent` in `GET /api/state`, which is where to look before
+  changing the setting.
 - Licences: whisper.cpp is MIT. Piper is GPL-3.0; it is installed
   separately and is not part of this repository. Piper voices carry the
   terms of the recordings they were trained on, so check the voice's model

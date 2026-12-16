@@ -41,6 +41,11 @@ except ImportError:  # run directly as `python src/app.py`
 RATE = 16000             # what Whisper expects
 MAX_RECORD_S = 10
 MIN_RECORD_S = 0.4
+# A recording quieter than this is not taken as a request (see loudness()).
+# Whisper makes up words for near-silence: a quiet room, at 200 to 550, came
+# back as "Thank you." and "Okay.". Clear speech near the camera measured
+# 5000 to 6000. `min_level` in the config overrides it.
+MIN_LEVEL = 1000
 # Whisper normally looks at 30 s of audio (1500 positions) however short the
 # speech is. Half of that covers a spoken request and halves the time on the
 # Orin Nano's CPU (4.2 s -> 2.1 s) at the same accuracy. A third (512) is
@@ -94,7 +99,8 @@ def as_wav(pcm):
 
 
 def loudness(pcm):
-    """Root-mean-square level of 16-bit samples (0..32767), for the log."""
+    """Root-mean-square level of 16-bit samples (0..32767), over the whole
+    recording."""
     samples = array("h", pcm[:len(pcm) // 2 * 2])
     if not samples:
         return 0
@@ -145,6 +151,7 @@ class Voice:
         self.tts_python = expand(cfg["tts_python"])
         self.tts_voice = expand(cfg["tts_voice"])
         self.mic = str(cfg.get("mic", "auto"))
+        self.min_level = int(cfg.get("min_level", MIN_LEVEL))
         self.log_path = expand(cfg.get("log", "data/voice.log"))
         self._vlm = vlm
 
@@ -398,6 +405,11 @@ class Voice:
             yield {"error": error}
             return
         record.update(audio_s=round(len(pcm) / (RATE * 2), 1), level=loudness(pcm))
+        if record["level"] < self.min_level:
+            assistant.remember(record, text="", error="too quiet")
+            yield {"error": "That was too quiet to be a request. Speak up, towards the camera.",
+                   "level": record["level"]}
+            return
         try:
             heard = self.transcribe(pcm)
         except RuntimeError as e:

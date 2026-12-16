@@ -85,6 +85,7 @@ web_password: ""
 #   tts_python: ~/llm/voice/venv/bin/python     # the Python that has piper-tts
 #   tts_voice: ~/llm/voice/en_US-lessac-medium.onnx
 #   mic: auto     # first USB microphone; or a name from `arecord -L`
+#   min_level: 1000     # a quieter recording is not taken as a request
 
 # With the model on, describe each person who crosses the line in one
 # sentence (shown in the dashboard's activity log; not saved to the database)
