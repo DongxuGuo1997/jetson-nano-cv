@@ -434,6 +434,36 @@ systemctl --user enable people-counter      # start at every boot
 systemctl --user disable people-counter     # back to starting it by hand
 ```
 
+## Checking it works
+
+Two commands, neither of which needs anything installed.
+
+**After changing the code**, on any computer:
+
+```bash
+python3 -m unittest
+```
+
+runs the checks in `tests/` in under a second. They need no camera, GPU or
+board: the line counter, the restricted zone and the show of hands are fed
+points by hand, the assistant gets a stand-in for the language model, voice
+a stand-in microphone, and the memory figures a simulated board. They cover
+the rules that decide what the dashboard shows, not the models themselves.
+
+**Before a demo**, with the counter running:
+
+```bash
+python3 scripts/check_board.py                        # on the board
+python3 scripts/check_board.py http://<board>:8080    # or from a laptop
+```
+
+takes about two minutes and prints a line per check: camera connected,
+counting at speed, the language and speech models load, a typed request of
+every kind does what it should, the microphone opens (it records for one
+second), and, when run on the board, no errors in the service's log. It
+puts back the settings it changed and never touches the counts. The
+language model is left switched on.
+
 ## 3. Configuration
 
 Everything lives in `config.yaml`:
@@ -476,7 +506,9 @@ src/voice.py     talking to it: microphone, whisper.cpp, Piper
 src/tts_worker.py  the Piper helper process started by voice.py
 src/workload.py  "Inside the board": memory per model, when each worked, board load
 src/web.py       Flask dashboard: MJPEG stream + /stats JSON
-scripts/         camera probe, TensorRT export, systemd service file
+scripts/         camera probe, TensorRT export, systemd service file,
+                 check_board.py (is a running board ready for a demo?)
+tests/           checks that run anywhere: python3 -m unittest
 ```
 
 ## Ideas for next steps
